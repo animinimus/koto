@@ -1,0 +1,36 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local AI Models & Weights (downloaded on demand, never committed)
+/models/
+*.onnx
+*.onnx.data
+*.gguf
+*.bin
+*.safetensors
+*.pt
+*.pth
+
+# Local Databases & Runtime Data
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# OS & Editor Artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
