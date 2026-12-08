@@ -1,4 +1,4 @@
-use rune::{ChromeInsets, El, Family, TextStyle, Tx, el, icon, row, text};
+use rune::{ChromeInsets, El, TextStyle, Tx, el, icon, row, text};
 
 use crate::app_state::KotoState;
 use crate::assets::{CANCEL_01, MINUS_SIGN, SQUARE};
@@ -34,9 +34,7 @@ pub fn render(insets: ChromeInsets, theme: &ThemeTokens) -> El {
         4.0
     };
 
-    let wordmark_style = TextStyle::new(15.0, 600.0)
-        .family(Family::Named("Yapari, Yapari Variable, Inter"))
-        .tracking(0.8);
+    let wordmark_style = TextStyle::new(15.0, 600.0);
 
     let left = row()
         .key("titlebar-drag")
