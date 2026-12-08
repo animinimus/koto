@@ -168,6 +168,7 @@ pub fn render(s: &KotoState) -> El {
             .border(1.0, t.border_strong)
             .padding(6.0)
             .gap(4.0)
+            .on_escape(|s: &mut KotoState, _| s.mic_dropdown_open = false)
             .child(device_option(
                 "mic-system-default".to_string(),
                 "System Default".to_string(),

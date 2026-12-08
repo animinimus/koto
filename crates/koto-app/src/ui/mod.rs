@@ -1,12 +1,12 @@
 pub mod dock;
+pub mod floating_panel;
 pub mod history;
 pub mod settings;
 pub mod titlebar;
-mod window_shell;
 
 use rune::{Cursor, Cx, Drag, El, Phase, Tx, col, el};
 
-use crate::app_state::KotoState;
+use crate::app_state::{ActivePanel, KotoState};
 
 fn handle_canvas_drag(s: &mut KotoState, d: &mut Drag, tx: &mut Tx) {
     s.field.set_canvas_size(d.w, d.h);
@@ -24,10 +24,11 @@ fn handle_canvas_drag(s: &mut KotoState, d: &mut Drag, tx: &mut Tx) {
     tx.live_only();
 }
 
-/// Root view for Koto's main window: frameless titlebar, Chladni Bayer field, and bottom dock.
+/// Root view for Koto's main window: frameless titlebar, Chladni Bayer field, bottom dock, and floating panels.
 pub fn view(s: &KotoState, cx: &mut Cx<KotoState>) -> El {
     cx.press_cursor(Cursor::Pointer);
     let t = &s.theme;
+    let win_size = cx.window_size();
 
     let dither_field = el()
         .key("dither-field")
@@ -40,13 +41,19 @@ pub fn view(s: &KotoState, cx: &mut Cx<KotoState>) -> El {
         .grow(1.0)
         .on_drag(handle_canvas_drag);
 
-    let workspace = col()
+    let mut workspace = col()
         .key("koto-workspace")
         .w_full()
         .grow(1.0)
         .child(dither_field)
         .child(interactive_stage)
         .child(dock::render(s));
+
+    match s.active_panel {
+        ActivePanel::None => {}
+        ActivePanel::History => workspace = workspace.child(history::render(s, win_size)),
+        ActivePanel::Settings => workspace = workspace.child(settings::render(s, win_size)),
+    }
 
     col()
         .key("koto-root")
@@ -62,10 +69,10 @@ mod tests {
     use super::*;
     use crate::app_state::SettingsTab;
     use koto_audio::InputDeviceInfo;
-    use rune::{Env, Runtime};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
     #[test]
-    fn main_ui_mounts_dock_and_toggles_secondary_windows_and_mic() {
+    fn main_ui_mounts_dock_and_toggles_floating_panels_and_mic() {
         let mut rt = Runtime::new(KotoState::new(), view, (960.0, 640.0), Env::new(true, 1.0));
         rt.frame(0.0);
 
@@ -75,8 +82,6 @@ mod tests {
         assert!(rt.find("dock-mic").is_some());
         assert!(rt.find("dock-settings").is_some());
         assert!(!rt.state.shared.is_listening);
-        assert!(!rt.state.is_settings_open());
-        assert!(!rt.state.is_history_open());
 
         let (mx, my) = rt.find("dock-mic").unwrap();
         rt.pointer_down(mx, my);
@@ -88,24 +93,30 @@ mod tests {
         rt.pointer_down(sx, sy);
         rt.pointer_up(sx, sy);
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.is_settings_open());
+        assert_eq!(rt.state.active_panel, ActivePanel::Settings);
+        assert!(rt.find("settings-panel").is_some());
 
-        let (sx2, sy2) = rt.find("dock-settings").unwrap();
-        rt.pointer_down(sx2, sy2);
-        rt.pointer_up(sx2, sy2);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
         rt.frame(1.0 / 60.0);
-        assert!(!rt.state.is_settings_open());
+        assert_eq!(rt.state.active_panel, ActivePanel::None);
+        assert!(rt.find("settings-panel").is_none());
 
         let (hx, hy) = rt.find("dock-history").unwrap();
         rt.pointer_down(hx, hy);
         rt.pointer_up(hx, hy);
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.is_history_open());
+        assert_eq!(rt.state.active_panel, ActivePanel::History);
+        assert!(rt.find("history-panel").is_some());
+        assert!(rt.find("history-empty-title").is_some());
     }
 
     #[test]
-    fn settings_window_switches_tabs_and_adjusts_audio_controls() {
+    fn floating_settings_switches_tabs_and_adjusts_audio_controls() {
         let mut state = KotoState::new();
+        state.active_panel = ActivePanel::Settings;
         state.input_devices = vec![
             InputDeviceInfo {
                 id: "dev-1".to_string(),
@@ -118,7 +129,7 @@ mod tests {
                 is_default: false,
             },
         ];
-        let mut rt = Runtime::new(state, settings::view, (760.0, 520.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(state, view, (960.0, 640.0), Env::new(true, 1.0));
         rt.frame(0.0);
 
         assert!(rt.find("settings-audio-tab").is_some());
@@ -161,19 +172,5 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.settings_tab, SettingsTab::OverlaySafety);
         assert!(rt.find("settings-overlay-tab").is_some());
-    }
-
-    #[test]
-    fn history_window_renders_empty_state() {
-        let mut rt = Runtime::new(
-            KotoState::new(),
-            history::view,
-            (680.0, 480.0),
-            Env::new(true, 1.0),
-        );
-        rt.frame(0.0);
-        assert!(rt.find("history-window").is_some());
-        assert!(rt.find("history-empty-title").is_some());
-        assert!(rt.find("close-history").is_some());
     }
 }

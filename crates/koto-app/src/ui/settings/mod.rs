@@ -3,44 +3,12 @@ mod models;
 mod overlay_safety;
 mod widgets;
 
-use rune::{
-    Color, Cx, El, Icon, ScrollSpec, SharedWindowSpec, TextStyle, col, el, icon, row, text,
-};
+use rune::{Color, El, Icon, ScrollSpec, TextStyle, col, el, icon, row, text};
 
 use crate::app_state::{KotoState, SettingsTab};
 use crate::assets::{AUDIO_WAVE, MIC_01, PIP_ON};
 use crate::theme::ThemeTokens;
-use crate::ui::window_shell::{
-    SecondaryWindowConfig, build_shared_window, close_on_escape, glassy_window_frame,
-};
-
-pub const SETTINGS_WINDOW_KEY: &str = "settings";
-pub const SETTINGS_WIDTH: f32 = 760.0;
-pub const SETTINGS_HEIGHT: f32 = 520.0;
-
-pub fn window_spec(dark: bool) -> SharedWindowSpec<KotoState> {
-    build_shared_window(SecondaryWindowConfig {
-        key: SETTINGS_WINDOW_KEY,
-        title: "Settings",
-        size: (SETTINGS_WIDTH, SETTINGS_HEIGHT),
-        min_size: (580.0, 420.0),
-        dark,
-        view,
-        on_focus: |s, focused, _| s.settings_focused = focused,
-        on_close: |s, _| s.on_settings_closed(),
-        on_key: |s, ev, tx| {
-            if s.mic_dropdown_open
-                && ev.mods == rune::Mods::default()
-                && matches!(ev.key, rune::Key::Escape)
-            {
-                s.mic_dropdown_open = false;
-                true
-            } else {
-                close_on_escape(ev, tx)
-            }
-        },
-    })
-}
+use crate::ui::floating_panel::floating_card_overlay;
 
 fn nav_item(
     key: &'static str,
@@ -57,7 +25,7 @@ fn nav_item(
         .label(label)
         .checked(active)
         .w_full()
-        .px(12.0)
+        .px(11.0)
         .py(8.0)
         .radius(9.0)
         .fill(if active {
@@ -80,7 +48,7 @@ fn nav_item(
         }))
         .child(
             text(label)
-                .font(TextStyle::new(13.5, if active { 500.0 } else { 450.0 }))
+                .font(TextStyle::new(13.0, if active { 500.0 } else { 450.0 }))
                 .color(if active {
                     theme.text_primary
                 } else {
@@ -89,13 +57,14 @@ fn nav_item(
         )
 }
 
-pub fn view(s: &KotoState, cx: &mut Cx<KotoState>) -> El {
+/// Renders the floating Settings overlay card sized cleanly to the current viewport.
+pub fn render(s: &KotoState, win_size: (f32, f32)) -> El {
     let t = &s.theme;
-    let (win_w, _) = cx.window_size();
-    let compact = win_w < 620.0;
-    let pad = if compact { 18.0 } else { 24.0 };
-    let nav_w = if compact { 148.0 } else { 184.0 };
-    let body_gap = if compact { 18.0 } else { 26.0 };
+    let card_w = (win_size.0 - 64.0).clamp(540.0, 700.0);
+    let card_h = (win_size.1 - 164.0).clamp(300.0, 440.0);
+    let compact = card_w < 600.0;
+    let nav_w = if compact { 142.0 } else { 172.0 };
+    let body_gap = if compact { 16.0 } else { 22.0 };
 
     let sidebar = col()
         .key("settings-nav")
@@ -146,20 +115,16 @@ pub fn view(s: &KotoState, cx: &mut Cx<KotoState>) -> El {
         .key("settings-body")
         .w_full()
         .min_h(0.0)
-        .px(pad)
-        .pb(pad)
-        .pt(6.0)
         .gap(body_gap)
         .child(sidebar)
         .child(content_scroll);
 
-    glassy_window_frame(
-        "settings-window",
+    floating_card_overlay(
+        s,
+        "settings-panel",
         "Settings",
         "close-settings",
-        s.settings_focused,
-        t,
-        cx,
+        (card_w, card_h),
         body,
     )
 }
