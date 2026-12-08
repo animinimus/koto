@@ -57,7 +57,7 @@ impl ThemeTokens {
         Self {
             dark: true,
             bg_canvas: srgb_hex(0x0A0A0B, 1.0),
-            bg_glass_elevated: srgb_hex(0x14141A, 0.64),
+            bg_glass_elevated: srgb_hex(0x14141A, 0.50),
             bg_blurred_glass: srgb_hex(0x121216, 0.44),
             bg_surface: srgb_hex(0xFFFFFF, 0.067),
             bg_surface_hover: srgb_hex(0xFFFFFF, 0.114),
