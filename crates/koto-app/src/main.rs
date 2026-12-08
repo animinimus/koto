@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use rune::{App, AppSpec, Key, KeyEvent, Mods, Titlebar, Tx, WakeKey, Waker};
 
-use crate::app_state::{KotoState, SceneWindow};
+use crate::app_state::{ActivePanel, KotoState};
 
 const FIELD_WAKE: WakeKey = WakeKey::new(1);
 
@@ -19,7 +19,6 @@ fn setup(s: &mut KotoState, _waker: Waker) {
 }
 
 fn poll(s: &mut KotoState, t: f64, tx: &mut Tx) -> bool {
-    s.open_pending_scene_window(tx);
     s.step_frame(t);
     tx.wake_after_key(FIELD_WAKE, Duration::from_millis(s.next_frame_delay_ms()));
     true
@@ -30,8 +29,16 @@ fn on_key(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {
         return false;
     }
     match &ev.key {
-        Key::Text(t) if t == " " => {
+        Key::Text(t) if t == " " && s.active_panel == ActivePanel::None => {
             s.toggle_listening();
+            true
+        }
+        Key::Escape if s.mic_dropdown_open => {
+            s.mic_dropdown_open = false;
+            true
+        }
+        Key::Escape if s.active_panel != ActivePanel::None => {
+            s.close_panel();
             true
         }
         _ => false,
@@ -51,10 +58,10 @@ fn main() {
                 s.shared.is_listening = true
             }),
             ("settings", |s: &mut KotoState| {
-                s.pending_scene_window = Some(SceneWindow::Settings)
+                s.active_panel = ActivePanel::Settings
             }),
             ("history", |s: &mut KotoState| {
-                s.pending_scene_window = Some(SceneWindow::History)
+                s.active_panel = ActivePanel::History
             }),
         ],
         setup: Some(setup),

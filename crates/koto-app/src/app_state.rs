@@ -1,12 +1,18 @@
 use koto_audio::{AudioEngine, AudioSnapshot, InputDeviceInfo, MicStatus};
-use rune::{Tx, WindowHandle};
 
 use crate::dither::shader::FieldShaderUniforms;
 use crate::dither::{AcousticFieldState, AudioTelemetry, DitherConfig, SharedVisualState};
 use crate::theme::ThemeTokens;
-use crate::ui::{history, settings};
 
-/// Active section in the Settings window.
+/// Active floating modal panel inside Koto's main window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivePanel {
+    None,
+    History,
+    Settings,
+}
+
+/// Active section in the floating Settings panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     Audio,
@@ -14,26 +20,15 @@ pub enum SettingsTab {
     OverlaySafety,
 }
 
-/// Optional secondary window requested on startup by a `--scene` preset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SceneWindow {
-    Settings,
-    History,
-}
-
-/// Root application state shared across Koto's main, Settings, and History windows.
+/// Root application state for Koto's Rune shell.
 pub struct KotoState {
     pub theme: ThemeTokens,
     pub audio: Option<AudioEngine>,
     pub audio_snap: AudioSnapshot,
     pub input_devices: Vec<InputDeviceInfo>,
     pub mic_dropdown_open: bool,
+    pub active_panel: ActivePanel,
     pub settings_tab: SettingsTab,
-    pub settings_window: Option<WindowHandle>,
-    pub history_window: Option<WindowHandle>,
-    pub settings_focused: bool,
-    pub history_focused: bool,
-    pub pending_scene_window: Option<SceneWindow>,
     pub shared: SharedVisualState,
     pub field: AcousticFieldState,
     pub uniforms: FieldShaderUniforms,
@@ -54,12 +49,8 @@ impl KotoState {
             audio_snap: AudioSnapshot::default(),
             input_devices: Vec::new(),
             mic_dropdown_open: false,
+            active_panel: ActivePanel::None,
             settings_tab: SettingsTab::Audio,
-            settings_window: None,
-            history_window: None,
-            settings_focused: false,
-            history_focused: false,
-            pending_scene_window: None,
             shared,
             field,
             uniforms: FieldShaderUniforms::new(initial),
@@ -87,16 +78,6 @@ impl KotoState {
         self.uniforms.push(&packed);
     }
 
-    pub fn is_settings_open(&self) -> bool {
-        self.settings_window
-            .as_ref()
-            .is_some_and(|h| !h.is_closed())
-    }
-
-    pub fn is_history_open(&self) -> bool {
-        self.history_window.as_ref().is_some_and(|h| !h.is_closed())
-    }
-
     pub fn toggle_listening(&mut self) {
         self.shared.is_listening = !self.shared.is_listening;
         if let Some(audio) = &self.audio {
@@ -106,86 +87,40 @@ impl KotoState {
         self.sync_uniforms();
     }
 
-    pub fn open_history(&mut self, tx: &mut Tx) {
-        if let Some(handle) = &self.history_window
-            && !handle.is_closed()
-        {
-            tx.focus_window(history::HISTORY_WINDOW_KEY);
-            return;
-        }
-        let handle = tx.open_shared_window(history::window_spec(self.theme.dark));
-        self.history_window = Some(handle);
-        self.history_focused = true;
-        self.field.trigger_emerge_pulse();
-        self.sync_uniforms();
-    }
-
-    pub fn toggle_history(&mut self, tx: &mut Tx) {
-        if let Some(handle) = self.history_window.take()
-            && !handle.is_closed()
-        {
-            handle.close();
-            self.history_focused = false;
-            self.field.trigger_reclaim_pulse();
-            self.sync_uniforms();
-            return;
-        }
-        self.open_history(tx);
-    }
-
-    pub fn on_history_closed(&mut self) {
-        let was_open = self.history_window.take().is_some();
-        self.history_focused = false;
-        if was_open {
-            self.field.trigger_reclaim_pulse();
-            self.sync_uniforms();
+    pub fn toggle_history(&mut self) {
+        if self.active_panel == ActivePanel::History {
+            self.close_panel();
+        } else {
+            let was_closed = self.active_panel == ActivePanel::None;
+            self.active_panel = ActivePanel::History;
+            self.mic_dropdown_open = false;
+            if was_closed {
+                self.field.trigger_emerge_pulse();
+                self.sync_uniforms();
+            }
         }
     }
 
-    pub fn open_settings(&mut self, tx: &mut Tx) {
-        if let Some(handle) = &self.settings_window
-            && !handle.is_closed()
-        {
-            tx.focus_window(settings::SETTINGS_WINDOW_KEY);
-            return;
+    pub fn toggle_settings(&mut self) {
+        if self.active_panel == ActivePanel::Settings {
+            self.close_panel();
+        } else {
+            let was_closed = self.active_panel == ActivePanel::None;
+            self.active_panel = ActivePanel::Settings;
+            self.refresh_input_devices();
+            if was_closed {
+                self.field.trigger_emerge_pulse();
+                self.sync_uniforms();
+            }
         }
-        self.refresh_input_devices();
-        let handle = tx.open_shared_window(settings::window_spec(self.theme.dark));
-        self.settings_window = Some(handle);
-        self.settings_focused = true;
-        self.field.trigger_emerge_pulse();
-        self.sync_uniforms();
     }
 
-    pub fn toggle_settings(&mut self, tx: &mut Tx) {
-        if let Some(handle) = self.settings_window.take()
-            && !handle.is_closed()
-        {
-            handle.close();
-            self.settings_focused = false;
+    pub fn close_panel(&mut self) {
+        if self.active_panel != ActivePanel::None {
+            self.active_panel = ActivePanel::None;
             self.mic_dropdown_open = false;
             self.field.trigger_reclaim_pulse();
             self.sync_uniforms();
-            return;
-        }
-        self.open_settings(tx);
-    }
-
-    pub fn on_settings_closed(&mut self) {
-        let was_open = self.settings_window.take().is_some();
-        self.settings_focused = false;
-        self.mic_dropdown_open = false;
-        if was_open {
-            self.field.trigger_reclaim_pulse();
-            self.sync_uniforms();
-        }
-    }
-
-    pub fn open_pending_scene_window(&mut self, tx: &mut Tx) {
-        match self.pending_scene_window.take() {
-            Some(SceneWindow::Settings) => self.open_settings(tx),
-            Some(SceneWindow::History) => self.open_history(tx),
-            None => {}
         }
     }
 
