@@ -94,9 +94,7 @@ impl KotoState {
     }
 
     pub fn is_history_open(&self) -> bool {
-        self.history_window
-            .as_ref()
-            .is_some_and(|h| !h.is_closed())
+        self.history_window.as_ref().is_some_and(|h| !h.is_closed())
     }
 
     pub fn toggle_listening(&mut self) {

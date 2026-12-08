@@ -13,18 +13,12 @@ pub fn render(s: &KotoState) -> El {
         MicStatus::Listening {
             device_name,
             sample_rate,
-        } => (
-            device_name.clone(),
-            format!("Active · {} Hz", sample_rate),
-        ),
+        } => (device_name.clone(), format!("Active · {} Hz", sample_rate)),
         MicStatus::Paused { device_name } => (
             device_name.clone(),
             "Paused (press Space to listen)".to_string(),
         ),
-        MicStatus::Unavailable(reason) => (
-            "No active microphone".to_string(),
-            reason.clone(),
-        ),
+        MicStatus::Unavailable(reason) => ("No active microphone".to_string(), reason.clone()),
     };
 
     let meter_frac = snap.telemetry.envelope.clamp(0.0, 1.0);

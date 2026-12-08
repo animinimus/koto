@@ -142,7 +142,10 @@ mod tests {
         rt.pointer_down(d_x, d_y);
         rt.pointer_up(d_x, d_y);
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.audio_snap.selected_device_id.as_deref(), Some("dev-2"));
+        assert_eq!(
+            rt.state.audio_snap.selected_device_id.as_deref(),
+            Some("dev-2")
+        );
         assert!(!rt.state.mic_dropdown_open);
 
         let (m_x, m_y) = rt.find("tab-models").unwrap();
@@ -162,7 +165,12 @@ mod tests {
 
     #[test]
     fn history_window_renders_empty_state() {
-        let mut rt = Runtime::new(KotoState::new(), history::view, (680.0, 480.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(
+            KotoState::new(),
+            history::view,
+            (680.0, 480.0),
+            Env::new(true, 1.0),
+        );
         rt.frame(0.0);
         assert!(rt.find("history-window").is_some());
         assert!(rt.find("history-empty-title").is_some());
