@@ -6,16 +6,22 @@ mod ui;
 
 use std::time::Duration;
 
-use rune::{App, AppSpec, Key, KeyEvent, Mods, Titlebar, Tx, WakeKey};
+use rune::{App, AppSpec, Key, KeyEvent, Mods, Titlebar, Tx, WakeKey, Waker};
 
 use crate::app_state::{ActivePanel, KotoState};
 
 const FIELD_WAKE: WakeKey = WakeKey::new(1);
 
+fn setup(s: &mut KotoState, _waker: Waker) {
+    if !rune::is_headless() {
+        s.start_audio(true);
+    }
+}
+
 fn poll(s: &mut KotoState, t: f64, tx: &mut Tx) -> bool {
-    s.step_frame(t);
+    let changed = s.step_frame(t);
     tx.wake_after_key(FIELD_WAKE, Duration::from_millis(s.next_frame_delay_ms()));
-    false
+    changed
 }
 
 fn on_key(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {
@@ -54,6 +60,7 @@ fn main() {
                 s.active_panel = ActivePanel::History
             }),
         ],
+        setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
         ..AppSpec::new("Koto", (960.0, 640.0), KotoState::new, ui::view)

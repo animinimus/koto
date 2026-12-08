@@ -3,6 +3,8 @@ pub mod shader;
 
 use std::time::Instant;
 
+pub use koto_audio::AudioTelemetry;
+
 /// Canonical 8×8 Ordered Bayer threshold matrix (`0..63`).
 #[cfg_attr(not(test), allow(dead_code))]
 pub const BAYER_8X8: [[u8; 8]; 8] = [
@@ -26,19 +28,6 @@ pub(super) const CHLADNI_MODES: [(f32, f32, f32); 5] = [
 
 /// Maximum simultaneous ripples packed into element shader uniform slots.
 pub const MAX_SHADER_RIPPLES: usize = 5;
-
-/// Real-time microphone acoustic features consumed by the Chladni + ripple physics.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct AudioTelemetry {
-    pub rms: f32,
-    pub envelope: f32,
-    pub dominant_hz: f32,
-    pub centroid_norm: f32,
-    pub bands: [f32; 4],
-    pub onset_count: u64,
-    pub onset_strength: f32,
-}
 
 /// Interactive visual tuning parameters exposed in Settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
