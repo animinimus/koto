@@ -255,7 +255,7 @@ pub fn render(s: &KotoState) -> El {
         .w_full()
         .gap(18.0)
         .child(meter_section)
+        .child(sensitivity_row)
         .child(device_section)
         .child(chimes_row)
-        .child(sensitivity_row)
 }
