@@ -46,20 +46,20 @@ impl AcousticFieldState {
             || self.parting_vel.abs() > 0.01
     }
 
-    /// Fires a one-shot Z-emerge pulse: grains pull gently outward, rebound smoothly, and ripple out.
+    /// Fires a one-shot Z-emerge pulse: grains breathe gently outward, settle smoothly, and ripple out.
     pub fn trigger_emerge_pulse(&mut self) {
         self.last_tick = Instant::now();
-        self.parting_vel = 11.5;
+        self.parting_vel = 3.2;
         let cent = self.centroid;
-        self.spawn_ripple(0.0, 0.0, 0.50, cent);
+        self.spawn_ripple(0.0, 0.0, 0.32, cent);
     }
 
-    /// Fires the Z-axis inverse puddle drop on window close: gentle inward plunge, rebound, and inward ripple.
+    /// Fires the Z-axis inverse puddle drop on window close: calm inward drift, soft rebound, and inward ripple.
     pub fn trigger_reclaim_pulse(&mut self) {
         self.last_tick = Instant::now();
-        self.parting_vel = -10.5;
+        self.parting_vel = -3.0;
         let cent = self.centroid;
-        self.spawn_inward_ripple(0.78, 0.48, cent);
+        self.spawn_inward_ripple(0.78, 0.30, cent);
     }
 
     /// Emits an immediate tactile center ripple (e.g. when toggling mic or preview mode).
@@ -195,8 +195,8 @@ impl AcousticFieldState {
         if self.parting.abs() > 1e-4 || self.parting_vel.abs() > 1e-4 {
             let sub_steps = ((dt / 0.008).ceil() as usize).clamp(1, 8);
             let sub_dt = dt / sub_steps as f32;
-            let stiffness = 140.0_f32;
-            let damping = 11.5_f32;
+            let stiffness = 46.0_f32;
+            let damping = 7.6_f32;
             for _ in 0..sub_steps {
                 let accel = -self.parting * stiffness - self.parting_vel * damping;
                 self.parting_vel += accel * sub_dt;
@@ -376,8 +376,8 @@ mod tests {
             peak = peak.max(field.parting);
         }
         assert!(
-            peak > 0.30 && peak < 0.65,
-            "expected gentle outward surge in (0.30, 0.65), got {peak}"
+            peak > 0.15 && peak < 0.35,
+            "expected calm outward surge in (0.15, 0.35), got {peak}"
         );
         assert!(
             field.parting.abs() < 0.01,
@@ -396,17 +396,17 @@ mod tests {
         for _ in 0..90 {
             field.step(1.0 / 60.0, silence, &config);
             trough = trough.min(field.parting);
-            if trough < -0.25 {
+            if trough < -0.15 {
                 bounce = bounce.max(field.parting);
             }
         }
         assert!(
-            trough < -0.28 && trough > -0.60,
-            "expected gentle inward puddle plunge in (-0.60, -0.28) on close, got {trough}"
+            trough < -0.14 && trough > -0.35,
+            "expected calm inward puddle drift in (-0.35, -0.14) on close, got {trough}"
         );
         assert!(
-            bounce > 0.02,
-            "expected subtle rubber-band puddle bounce-back > 0.02 after plunge, got {bounce}"
+            bounce > 0.01,
+            "expected subtle puddle rebound > 0.01 after drift, got {bounce}"
         );
         assert!(
             field.parting.abs() < 0.02,
