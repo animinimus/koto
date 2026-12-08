@@ -5,5 +5,6 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+koto-asr = { path = "../koto-asr" }
 koto-audio = { path = "../koto-audio" }
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "1cece493e2e589a61af615375999ade0acc59f3a" }

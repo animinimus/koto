@@ -1,4 +1,4 @@
-use rune::{Color, El, TextStyle, col, el, row, text};
+use rune::{Color, El, TextStyle, Tx, col, el, row, text};
 
 use crate::app_state::KotoState;
 use crate::theme::ThemeTokens;
@@ -161,4 +161,62 @@ pub fn status_pill(label: &'static str, color: Color, theme: &ThemeTokens) -> El
                 .font(TextStyle::new(11.5, 500.0))
                 .color(theme.text_muted),
         )
+}
+
+fn styled_chip(key: impl Into<String>, label: &str, active: bool, theme: &ThemeTokens) -> El {
+    el().key(key.into())
+        .role("button")
+        .label(label)
+        .checked(active)
+        .focusable(true)
+        .px(10.0)
+        .py(5.0)
+        .radius(7.0)
+        .fill(if active {
+            theme.accent_soft
+        } else {
+            theme.bg_canvas
+        })
+        .border(
+            1.0,
+            if active {
+                theme.accent_primary
+            } else {
+                theme.border_subtle
+            },
+        )
+        .hover(theme.bg_surface_hover)
+        .press(theme.bg_surface)
+        .center()
+        .child(
+            text(label)
+                .font(TextStyle::new(12.0, if active { 500.0 } else { 450.0 }))
+                .color(if active {
+                    theme.text_primary
+                } else {
+                    theme.text_muted
+                }),
+        )
+}
+
+/// Compact pill toggle / action button using a direct state callback.
+pub fn pill_button(
+    key: impl Into<String>,
+    label: &str,
+    active: bool,
+    theme: &ThemeTokens,
+    on_press: impl Fn(&mut KotoState) + 'static,
+) -> El {
+    styled_chip(key, label, active, theme).on_press(on_press)
+}
+
+/// Compact pill action button using a `Tx`-aware callback (clipboard, file dialogs).
+pub fn pill_button_tx(
+    key: impl Into<String>,
+    label: &str,
+    active: bool,
+    theme: &ThemeTokens,
+    on_press: impl Fn(&mut KotoState, &mut Tx) + 'static,
+) -> El {
+    styled_chip(key, label, active, theme).on_press_tx(on_press)
 }

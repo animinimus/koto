@@ -1,12 +1,15 @@
 mod audio;
+mod general;
+mod model_cards;
 mod models;
-mod overlay_safety;
+mod overlay;
+mod safety;
 mod widgets;
 
 use rune::{Color, El, Icon, ScrollSpec, TextStyle, col, el, icon, row, text};
 
 use crate::app_state::{KotoState, SettingsTab};
-use crate::assets::{AUDIO_WAVE, MIC_01, PIP_ON};
+use crate::assets::{AUDIO_WAVE, MIC_01, PIP_ON, SHIELD_01, SLIDERS_HORIZONTAL};
 use crate::theme::ThemeTokens;
 use crate::ui::floating_panel::floating_card_overlay;
 
@@ -71,6 +74,14 @@ pub fn render(s: &KotoState, win_size: (f32, f32)) -> El {
         .w(nav_w)
         .gap(4.0)
         .child(nav_item(
+            "tab-general",
+            SettingsTab::General,
+            &SLIDERS_HORIZONTAL,
+            "General",
+            s.settings_tab,
+            t,
+        ))
+        .child(nav_item(
             "tab-audio",
             SettingsTab::Audio,
             &MIC_01,
@@ -80,7 +91,7 @@ pub fn render(s: &KotoState, win_size: (f32, f32)) -> El {
         ))
         .child(nav_item(
             "tab-models",
-            SettingsTab::Models,
+            SettingsTab::Transcription,
             &AUDIO_WAVE,
             "Transcription",
             s.settings_tab,
@@ -88,17 +99,27 @@ pub fn render(s: &KotoState, win_size: (f32, f32)) -> El {
         ))
         .child(nav_item(
             "tab-overlay",
-            SettingsTab::OverlaySafety,
+            SettingsTab::Overlay,
             &PIP_ON,
-            "Overlay & Safety",
+            "Overlay",
+            s.settings_tab,
+            t,
+        ))
+        .child(nav_item(
+            "tab-safety",
+            SettingsTab::Safety,
+            &SHIELD_01,
+            "Safety",
             s.settings_tab,
             t,
         ));
 
     let content = match s.settings_tab {
+        SettingsTab::General => general::render(s),
         SettingsTab::Audio => audio::render(s),
-        SettingsTab::Models => models::render(s),
-        SettingsTab::OverlaySafety => overlay_safety::render(s),
+        SettingsTab::Transcription => models::render(s),
+        SettingsTab::Overlay => overlay::render(s),
+        SettingsTab::Safety => safety::render(s),
     };
 
     let content_scroll = el()
