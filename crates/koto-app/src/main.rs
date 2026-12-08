@@ -19,9 +19,9 @@ fn setup(s: &mut KotoState, _waker: Waker) {
 }
 
 fn poll(s: &mut KotoState, t: f64, tx: &mut Tx) -> bool {
-    let changed = s.step_frame(t);
+    s.step_frame(t);
     tx.wake_after_key(FIELD_WAKE, Duration::from_millis(s.next_frame_delay_ms()));
-    changed
+    true
 }
 
 fn on_key(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {

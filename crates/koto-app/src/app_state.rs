@@ -102,8 +102,8 @@ impl KotoState {
         }
     }
 
-    /// Advances physics using live microphone telemetry; returns `true` only if UI state changed.
-    pub fn step_frame(&mut self, t: f64) -> bool {
+    /// Advances physics using live microphone telemetry and pushes updated shader uniforms.
+    pub fn step_frame(&mut self, t: f64) {
         let dt = match self.last_poll_t {
             Some(prev) => (t - prev).clamp(0.001, 0.15) as f32,
             None => 1.0 / 60.0,
@@ -120,13 +120,11 @@ impl KotoState {
             (AudioTelemetry::default(), false)
         };
 
-        let status_changed = self.shared.mic_unavailable != mic_unavailable;
         self.shared.mic_unavailable = mic_unavailable;
         self.last_envelope = telemetry.envelope;
 
         self.field.step(dt, telemetry, &self.shared.config);
         self.sync_uniforms();
-        status_changed
     }
 
     /// Frame cadence matching `koto-gpui`: ~60 FPS when active, ~16 FPS calm idle breathing.
