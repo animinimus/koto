@@ -2,7 +2,9 @@ use rune::{Cx, El, SharedWindowSpec, TextStyle, col, icon, text};
 
 use crate::app_state::KotoState;
 use crate::assets::CLOCK_01;
-use crate::ui::window_shell::{SecondaryWindowConfig, build_shared_window, close_on_escape, glassy_window_frame};
+use crate::ui::window_shell::{
+    SecondaryWindowConfig, build_shared_window, close_on_escape, glassy_window_frame,
+};
 
 pub const HISTORY_WINDOW_KEY: &str = "history";
 pub const HISTORY_WIDTH: f32 = 680.0;
