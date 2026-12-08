@@ -3,6 +3,7 @@
 mod download;
 mod engine;
 mod models;
+mod pipeline;
 mod worker;
 
 pub use download::{DownloadManager, DownloadStatus};

@@ -257,7 +257,8 @@ pub fn detect_model_kind(dir: &Path) -> Option<DetectedModelKind> {
         || dir.join("encoder.onnx").is_file();
     let has_decoder = dir.join("decoder_joint-model.onnx").is_file()
         || dir.join("decoder_joint-model.int8.onnx").is_file()
-        || dir.join("decoder_joint.onnx").is_file();
+        || dir.join("decoder_joint.onnx").is_file()
+        || dir.join("decoder-model.onnx").is_file();
     if has_vocab && has_encoder && has_decoder {
         return Some(DetectedModelKind::ParakeetTdt);
     }
@@ -333,9 +334,11 @@ mod tests {
         let eou = base.join("eou");
         let nemo = base.join("nemo");
         let tdt = base.join("tdt");
+        let tdt_alt = base.join("tdt_alt");
         fs::create_dir_all(&eou).unwrap();
         fs::create_dir_all(&nemo).unwrap();
         fs::create_dir_all(&tdt).unwrap();
+        fs::create_dir_all(&tdt_alt).unwrap();
 
         fs::write(eou.join("encoder.onnx"), b"x").unwrap();
         fs::write(eou.join("decoder_joint.onnx"), b"x").unwrap();
@@ -355,6 +358,14 @@ mod tests {
         fs::write(tdt.join("vocab.txt"), b"x").unwrap();
         assert_eq!(
             detect_model_kind(&tdt),
+            Some(DetectedModelKind::ParakeetTdt)
+        );
+
+        fs::write(tdt_alt.join("encoder-model.int8.onnx"), b"x").unwrap();
+        fs::write(tdt_alt.join("decoder-model.onnx"), b"x").unwrap();
+        fs::write(tdt_alt.join("vocab.txt"), b"x").unwrap();
+        assert_eq!(
+            detect_model_kind(&tdt_alt),
             Some(DetectedModelKind::ParakeetTdt)
         );
 

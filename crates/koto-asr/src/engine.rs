@@ -12,6 +12,7 @@ use crate::models::koto_data_dir;
 use crate::models::{DetectedModelKind, ExecutionMode, ModelId, detect_model_kind};
 
 const EOU_CHUNK_SAMPLES: usize = 2560; // 160 ms @ 16 kHz
+const EOU_WARMUP_SAMPLES: usize = 16_000; // 1 s silence prime for ParakeetEOU's MIN_BUFFER_SAMPLES gate
 
 /// Unified speech recognition interface across cache-aware streaming (Parakeet EOU / Nemotron)
 /// and utterance/VAD-segmented (Parakeet TDT / Ultra) models.
@@ -27,7 +28,8 @@ pub trait SpeechEngine: Send {
     /// and resets internal streaming state for the next utterance.
     fn finish_streaming_utterance(&mut self) -> Result<String>;
 
-    /// Transcribes a complete 16 kHz mono utterance segment (for non-streaming engines).
+    /// Transcribes a complete 16 kHz mono utterance segment (for non-streaming engines
+    /// or as a clean recovery fallback when streaming inference fails).
     fn transcribe_utterance(&mut self, samples_16k: &[f32]) -> Result<String>;
 
     /// Resets transient utterance state without unloading weights.
@@ -40,6 +42,8 @@ pub struct ParakeetEouEngine {
     backend_label: String,
     pending: Vec<f32>,
     transcript: String,
+    warmed_up: bool,
+    stream_invalid: bool,
 }
 
 impl ParakeetEouEngine {
@@ -53,22 +57,47 @@ impl ParakeetEouEngine {
             backend_label,
             pending: Vec::with_capacity(EOU_CHUNK_SAMPLES * 2),
             transcript: String::new(),
+            warmed_up: false,
+            stream_invalid: false,
         })
     }
 
+    fn ensure_warmed_up(&mut self) -> Result<()> {
+        if self.warmed_up {
+            return Ok(());
+        }
+        // `parakeet-rs` skips encoding until 16,000 samples are buffered and then slices only
+        // the latest 25 frames, so priming with 1s of leading silence preserves the first words.
+        let silence = vec![0.0_f32; EOU_WARMUP_SAMPLES];
+        if let Err(e) = self.model.transcribe(&silence, false) {
+            self.stream_invalid = true;
+            return Err(anyhow::anyhow!("Parakeet EOU warmup error: {e}"));
+        }
+        self.warmed_up = true;
+        Ok(())
+    }
+
     fn process_pending_chunks(&mut self) -> Result<()> {
+        if self.stream_invalid {
+            anyhow::bail!("Parakeet EOU stream invalidated after earlier inference error");
+        }
         let mut offset = 0usize;
         while self.pending.len() - offset >= EOU_CHUNK_SAMPLES {
             let chunk = &self.pending[offset..offset + EOU_CHUNK_SAMPLES];
-            let delta = self
-                .model
-                .transcribe(chunk, false)
-                .map_err(|e| anyhow::anyhow!("Parakeet EOU chunk error: {e}"))?;
-            let delta_clean = delta.replace("[EOU]", "");
-            if !delta_clean.is_empty() {
-                self.transcript.push_str(&delta_clean);
+            match self.model.transcribe(chunk, false) {
+                Ok(delta) => {
+                    let delta_clean = delta.replace("[EOU]", "");
+                    if !delta_clean.is_empty() {
+                        self.transcript.push_str(&delta_clean);
+                    }
+                    offset += EOU_CHUNK_SAMPLES;
+                }
+                Err(e) => {
+                    self.stream_invalid = true;
+                    self.pending.clear();
+                    return Err(anyhow::anyhow!("Parakeet EOU chunk error: {e}"));
+                }
             }
-            offset += EOU_CHUNK_SAMPLES;
         }
         if offset > 0 {
             self.pending.drain(0..offset);
@@ -87,9 +116,13 @@ impl SpeechEngine for ParakeetEouEngine {
     }
 
     fn feed_streaming_chunk(&mut self, samples_16k: &[f32]) -> Result<Option<String>> {
+        if self.stream_invalid {
+            anyhow::bail!("Parakeet EOU stream invalidated after earlier inference error");
+        }
         if samples_16k.is_empty() {
             return Ok(None);
         }
+        self.ensure_warmed_up()?;
         self.pending.extend_from_slice(samples_16k);
         self.process_pending_chunks()?;
         let cleaned = clean_transcript(&self.transcript);
@@ -101,16 +134,28 @@ impl SpeechEngine for ParakeetEouEngine {
     }
 
     fn finish_streaming_utterance(&mut self) -> Result<String> {
-        // Ensure minimum 1s buffer + flush trailing phonemes through the encoder.
-        let min_pad = EOU_CHUNK_SAMPLES * 2;
+        if self.stream_invalid {
+            self.reset();
+            anyhow::bail!("Parakeet EOU stream invalidated after earlier inference error");
+        }
+        self.ensure_warmed_up()?;
+        let rem = self.pending.len() % EOU_CHUNK_SAMPLES;
+        let align_pad = if rem > 0 { EOU_CHUNK_SAMPLES - rem } else { 0 };
+        let min_pad = align_pad + EOU_CHUNK_SAMPLES * 2;
         self.pending.resize(self.pending.len() + min_pad, 0.0);
-        let _ = self.process_pending_chunks();
+        if let Err(e) = self.process_pending_chunks() {
+            self.reset();
+            return Err(e);
+        }
         let final_text = clean_transcript(&self.transcript);
         self.reset();
         Ok(final_text)
     }
 
     fn transcribe_utterance(&mut self, samples_16k: &[f32]) -> Result<String> {
+        if samples_16k.is_empty() {
+            return Ok(String::new());
+        }
         self.reset();
         let _ = self.feed_streaming_chunk(samples_16k)?;
         self.finish_streaming_utterance()
@@ -119,6 +164,8 @@ impl SpeechEngine for ParakeetEouEngine {
     fn reset(&mut self) {
         self.pending.clear();
         self.transcript.clear();
+        self.warmed_up = false;
+        self.stream_invalid = false;
         self.model = ParakeetEOU::from_shared(&self.handle);
     }
 }
@@ -128,6 +175,7 @@ pub struct NemotronEngine {
     backend_label: String,
     chunk_samples: usize,
     pending_tail_samples: usize,
+    stream_invalid: bool,
 }
 
 impl NemotronEngine {
@@ -140,6 +188,7 @@ impl NemotronEngine {
             backend_label,
             chunk_samples,
             pending_tail_samples: 0,
+            stream_invalid: false,
         })
     }
 }
@@ -154,14 +203,18 @@ impl SpeechEngine for NemotronEngine {
     }
 
     fn feed_streaming_chunk(&mut self, samples_16k: &[f32]) -> Result<Option<String>> {
+        if self.stream_invalid {
+            anyhow::bail!("Nemotron stream invalidated after earlier inference error");
+        }
         if samples_16k.is_empty() {
             return Ok(None);
         }
         self.pending_tail_samples =
             (self.pending_tail_samples + samples_16k.len()) % self.chunk_samples;
-        self.model
-            .transcribe_chunk(samples_16k)
-            .map_err(|e| anyhow::anyhow!("Nemotron chunk error: {e}"))?;
+        if let Err(e) = self.model.transcribe_chunk(samples_16k) {
+            self.stream_invalid = true;
+            return Err(anyhow::anyhow!("Nemotron chunk error: {e}"));
+        }
         let transcript = clean_transcript(&self.model.get_transcript());
         if transcript.is_empty() {
             Ok(None)
@@ -171,19 +224,30 @@ impl SpeechEngine for NemotronEngine {
     }
 
     fn finish_streaming_utterance(&mut self) -> Result<String> {
+        if self.stream_invalid {
+            self.reset();
+            anyhow::bail!("Nemotron stream invalidated after earlier inference error");
+        }
         let pad = if self.pending_tail_samples > 0 {
             self.chunk_samples - self.pending_tail_samples + 1600
         } else {
             1600
         };
         let silence = vec![0.0_f32; pad.min(self.chunk_samples * 2)];
-        let _ = self.model.transcribe_chunk(&silence);
+        if let Err(e) = self.model.transcribe_chunk(&silence) {
+            self.reset();
+            return Err(anyhow::anyhow!("Nemotron finalization error: {e}"));
+        }
         let final_text = clean_transcript(&self.model.get_transcript());
         self.reset();
         Ok(final_text)
     }
 
     fn transcribe_utterance(&mut self, samples_16k: &[f32]) -> Result<String> {
+        if samples_16k.is_empty() {
+            return Ok(String::new());
+        }
+        self.reset();
         let text = self
             .model
             .transcribe_audio(samples_16k)
@@ -194,6 +258,7 @@ impl SpeechEngine for NemotronEngine {
     fn reset(&mut self) {
         self.model.reset();
         self.pending_tail_samples = 0;
+        self.stream_invalid = false;
     }
 }
 
@@ -250,29 +315,64 @@ pub struct LoadedEngine {
     pub engine: Box<dyn SpeechEngine>,
 }
 
-fn execution_attempts(mode: ExecutionMode) -> Vec<(ExecutionProvider, &'static str)> {
+fn build_execution_attempts(
+    mode: ExecutionMode,
+    env: &ort::environment::Environment,
+) -> Vec<(ExecutionConfig, &'static str)> {
+    let cpu_config = |label: &'static str| {
+        let cfg = ExecutionConfig::new()
+            .with_environment(env.clone())
+            .with_execution_provider(ExecutionProvider::Cpu)
+            .with_intra_threads(4)
+            .with_inter_threads(1);
+        (cfg, label)
+    };
+
     match mode {
         ExecutionMode::AutoDirectMl => {
             #[cfg(target_os = "windows")]
             {
-                vec![
-                    (ExecutionProvider::DirectML, "DirectML"),
-                    (ExecutionProvider::Cpu, "CPU (Fallback)"),
-                ]
+                let dml_cfg = ExecutionConfig::new()
+                    .with_environment(env.clone())
+                    .with_execution_provider(ExecutionProvider::Cpu)
+                    .with_intra_threads(4)
+                    .with_inter_threads(1)
+                    .with_custom_configure(|builder| {
+                        // Fail strictly if DirectML registration fails so our loop falls back to CPU
+                        // instead of misreporting CPU execution as DirectML.
+                        Ok(builder.with_execution_providers([
+                            ort::ep::DirectML::default().build().error_on_failure(),
+                            ort::ep::CPU::default().build().error_on_failure(),
+                        ])?)
+                    });
+                vec![(dml_cfg, "DirectML"), cpu_config("CPU (Fallback)")]
             }
             #[cfg(target_os = "macos")]
             {
-                vec![
-                    (ExecutionProvider::CoreML, "CoreML"),
-                    (ExecutionProvider::Cpu, "CPU (Fallback)"),
-                ]
+                let cache_dir = koto_data_dir().join("coreml-cache");
+                let coreml_cfg = ExecutionConfig::new()
+                    .with_environment(env.clone())
+                    .with_execution_provider(ExecutionProvider::Cpu)
+                    .with_intra_threads(4)
+                    .with_inter_threads(1)
+                    .with_custom_configure(move |builder| {
+                        use ort::ep::coreml::{ComputeUnits, CoreML};
+                        let coreml = CoreML::default()
+                            .with_compute_units(ComputeUnits::CPUAndGPU)
+                            .with_model_cache_dir(cache_dir.to_string_lossy());
+                        Ok(builder.with_execution_providers([
+                            coreml.build().error_on_failure(),
+                            ort::ep::CPU::default().build().error_on_failure(),
+                        ])?)
+                    });
+                vec![(coreml_cfg, "CoreML"), cpu_config("CPU (Fallback)")]
             }
             #[cfg(not(any(target_os = "windows", target_os = "macos")))]
             {
-                vec![(ExecutionProvider::Cpu, "CPU")]
+                vec![cpu_config("CPU")]
             }
         }
-        ExecutionMode::Cpu => vec![(ExecutionProvider::Cpu, "CPU")],
+        ExecutionMode::Cpu => vec![cpu_config("CPU")],
     }
 }
 
@@ -303,19 +403,7 @@ pub fn load_engine(
     };
 
     let mut last_err = None;
-    for (ep, ep_label) in execution_attempts(mode) {
-        #[allow(unused_mut)]
-        let mut cfg = ExecutionConfig::new()
-            .with_environment(env.clone())
-            .with_execution_provider(ep)
-            .with_intra_threads(4)
-            .with_inter_threads(1);
-
-        #[cfg(target_os = "macos")]
-        if ep == ExecutionProvider::CoreML {
-            cfg = cfg.with_coreml_cache_dir(koto_data_dir().join("coreml-cache"));
-        }
-
+    for (cfg, ep_label) in build_execution_attempts(mode, &env) {
         let loaded: Result<Box<dyn SpeechEngine>> = match kind {
             DetectedModelKind::ParakeetEou => {
                 ParakeetEouEngine::load(model_dir, cfg, ep_label.to_string())

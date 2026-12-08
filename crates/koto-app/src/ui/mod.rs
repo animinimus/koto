@@ -205,5 +205,15 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.settings_tab, SettingsTab::Safety);
         assert!(rt.find("settings-safety-tab").is_some());
+
+        rt.state.asr_delete_error = Some((
+            koto_asr::ModelId::ParakeetRealtime120m,
+            "Delete failed".to_string(),
+        ));
+        let (m_x, m_y) = rt.find("tab-models").unwrap();
+        rt.pointer_down(m_x, m_y);
+        rt.pointer_up(m_x, m_y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("del-error-realtime_eou_120m-v1-onnx").is_some());
     }
 }

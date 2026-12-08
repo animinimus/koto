@@ -36,6 +36,7 @@ pub struct KotoState {
     pub asr_settings: AsrSettings,
     pub asr_snap: TranscriptSnapshot,
     pub asr_download: DownloadStatus,
+    pub asr_delete_error: Option<(ModelId, String)>,
     pub input_devices: Vec<InputDeviceInfo>,
     pub mic_dropdown_open: bool,
     pub active_panel: ActivePanel,
@@ -62,6 +63,7 @@ impl KotoState {
             asr_settings: AsrSettings::default(),
             asr_snap: TranscriptSnapshot::default(),
             asr_download: DownloadStatus::Idle,
+            asr_delete_error: None,
             input_devices: Vec::new(),
             mic_dropdown_open: false,
             active_panel: ActivePanel::None,
@@ -181,6 +183,7 @@ impl KotoState {
     }
 
     pub fn select_asr_model(&mut self, model_id: ModelId) {
+        self.asr_delete_error = None;
         self.asr_settings.active_model = model_id;
         if let Some(asr) = &self.asr {
             asr.select_model(model_id);
@@ -223,6 +226,7 @@ impl KotoState {
     }
 
     pub fn download_asr_model(&mut self, model_id: ModelId) {
+        self.asr_delete_error = None;
         if let Some(asr) = &self.asr {
             asr.download_model(model_id);
             self.asr_download = asr.download_status();
@@ -237,8 +241,11 @@ impl KotoState {
     }
 
     pub fn delete_asr_model(&mut self, model_id: ModelId) {
-        if let Some(asr) = &self.asr {
-            asr.delete_installed_model(model_id);
+        self.asr_delete_error = None;
+        if let Some(asr) = &self.asr
+            && let Err(err) = asr.delete_installed_model(model_id)
+        {
+            self.asr_delete_error = Some((model_id, err));
         }
     }
 

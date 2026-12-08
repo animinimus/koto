@@ -160,11 +160,16 @@ pub fn render(s: &KotoState) -> El {
 
     let mut catalog = col().key("model-catalog").w_full().gap(8.0);
     for model_id in ModelId::ALL_CATALOG {
+        let delete_err = s
+            .asr_delete_error
+            .as_ref()
+            .and_then(|(id, msg)| (*id == model_id).then_some(msg.as_str()));
         catalog = catalog.child(render_model_card(
             model_id,
             settings.active_model == model_id,
             dl_status,
             any_downloading,
+            delete_err,
             t,
         ));
     }

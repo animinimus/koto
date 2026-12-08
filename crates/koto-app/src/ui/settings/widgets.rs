@@ -168,6 +168,7 @@ fn styled_chip(key: impl Into<String>, label: &str, active: bool, theme: &ThemeT
         .role("button")
         .label(label)
         .checked(active)
+        .focusable(true)
         .px(10.0)
         .py(5.0)
         .radius(7.0)

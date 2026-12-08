@@ -14,6 +14,7 @@ pub fn render_model_card(
     is_selected: bool,
     dl_status: &DownloadStatus,
     any_downloading: bool,
+    delete_error: Option<&str>,
     theme: &ThemeTokens,
 ) -> El {
     let desc = model_id.descriptor();
@@ -166,6 +167,17 @@ pub fn render_model_card(
     if let Some(err) = failed_this {
         card = card.child(
             text(format!("Download failed: {err}"))
+                .w_full()
+                .wrap()
+                .font(TextStyle::new(11.5, 450.0))
+                .color(theme.dither_yell),
+        );
+    }
+
+    if let Some(err) = delete_error {
+        card = card.child(
+            text(err)
+                .key(format!("del-error-{id_slug}"))
                 .w_full()
                 .wrap()
                 .font(TextStyle::new(11.5, 450.0))

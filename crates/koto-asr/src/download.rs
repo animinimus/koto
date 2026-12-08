@@ -179,6 +179,7 @@ fn build_http_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(Duration::from_secs(30)))
         .build()
         .into()
 }
@@ -301,59 +302,93 @@ fn run_download_jobs(
         }
 
         let part_path = part_file_path(&job.dest);
-        let resp = agent
-            .get(&job.url)
-            .header("User-Agent", "Koto/0.1")
-            .call()
-            .with_context(|| format!("failed to download {}", job.display_name))?;
-
-        let content_len = resp
-            .headers()
-            .get("Content-Length")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(job.expected_bytes);
-
-        let mut reader = resp.into_body().into_reader();
-        let mut out = File::create(&part_path)?;
-        let mut buf = [0u8; 64 * 1024];
-        let mut file_bytes = 0u64;
-
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                drop(out);
+        let transfer_res = download_to_part(
+            &agent,
+            &job,
+            &part_path,
+            idx,
+            total_files,
+            completed_bytes,
+            total_bytes,
+            model_id,
+            status_arc,
+            cancel,
+        );
+        match transfer_res {
+            Ok(file_bytes) => {
+                completed_bytes += file_bytes.max(job.expected_bytes);
+            }
+            Err(err) => {
                 let _ = fs::remove_file(&part_path);
-                anyhow::bail!("download cancelled");
+                return Err(err);
             }
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n])?;
-            file_bytes += n as u64;
-            set_status(
-                status_arc,
-                DownloadStatus::Running {
-                    model_id,
-                    current_file: job.display_name.clone(),
-                    file_index: idx + 1,
-                    total_files,
-                    bytes_downloaded: completed_bytes + file_bytes,
-                    total_bytes: total_bytes.max(completed_bytes + content_len),
-                },
-            );
         }
-        out.flush()?;
-        drop(out);
-
-        if job.dest.exists() {
-            let _ = fs::remove_file(&job.dest);
-        }
-        fs::rename(&part_path, &job.dest)?;
-        completed_bytes += file_bytes.max(job.expected_bytes);
     }
 
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn download_to_part(
+    agent: &ureq::Agent,
+    job: &DownloadJob,
+    part_path: &Path,
+    idx: usize,
+    total_files: usize,
+    completed_bytes: u64,
+    total_bytes: u64,
+    model_id: ModelId,
+    status_arc: &Mutex<DownloadStatus>,
+    cancel: &AtomicBool,
+) -> Result<u64> {
+    let resp = agent
+        .get(&job.url)
+        .header("User-Agent", "Koto/0.1")
+        .call()
+        .with_context(|| format!("failed to download {}", job.display_name))?;
+
+    let content_len = resp
+        .headers()
+        .get("Content-Length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(job.expected_bytes);
+
+    let mut reader = resp.into_body().into_reader();
+    let mut out = File::create(part_path)?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut file_bytes = 0u64;
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            anyhow::bail!("download cancelled");
+        }
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n])?;
+        file_bytes += n as u64;
+        set_status(
+            status_arc,
+            DownloadStatus::Running {
+                model_id,
+                current_file: job.display_name.clone(),
+                file_index: idx + 1,
+                total_files,
+                bytes_downloaded: completed_bytes + file_bytes,
+                total_bytes: total_bytes.max(completed_bytes + content_len),
+            },
+        );
+    }
+    out.flush()?;
+    drop(out);
+
+    if job.dest.exists() {
+        let _ = fs::remove_file(&job.dest);
+    }
+    fs::rename(part_path, &job.dest)?;
+    Ok(file_bytes)
 }
 
 #[cfg(test)]
