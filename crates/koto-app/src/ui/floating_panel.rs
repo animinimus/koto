@@ -1,4 +1,4 @@
-use rune::{Color, El, TextStyle, col, el, icon, row, text};
+use rune::{Color, El, TextStyle, Transition, col, el, icon, row, text};
 
 use crate::app_state::KotoState;
 use crate::assets::CANCEL_01;
@@ -50,6 +50,7 @@ pub fn floating_card_overlay(
         .role("dialog")
         .label(title)
         .modal(true, KotoState::close_panel)
+        .transition(Transition::none())
         .size(size.0, size.1)
         .padding(22.0)
         .gap(14.0)
@@ -57,7 +58,7 @@ pub fn floating_card_overlay(
         .backdrop_blur(24.0)
         .fill(t.bg_glass_elevated)
         .border(1.0, t.border_strong)
-        .shadow(12.0, 36.0, Color::BLACK.alpha(0.50))
+        .shadow(12.0, 36.0, Color::BLACK.alpha(0.46))
         .child(top_highlight)
         .child(header)
         .child(body.grow(1.0).min_h(0.0));
@@ -66,7 +67,9 @@ pub fn floating_card_overlay(
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .pb(56.0)
         .center()
-        .fill(Color::BLACK.alpha(0.28))
+        .transition(Transition::none())
+        .instant_entrances()
+        .fill(Color::BLACK.alpha(0.20))
         .on_background_press(KotoState::close_panel)
         .child(card)
 }
