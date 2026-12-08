@@ -8,13 +8,14 @@ use std::time::Duration;
 
 use rune::{App, AppSpec, Key, KeyEvent, Mods, Titlebar, Tx, WakeKey, Waker};
 
-use crate::app_state::{ActivePanel, KotoState};
+use crate::app_state::{ActivePanel, KotoState, SettingsTab};
 
 const FIELD_WAKE: WakeKey = WakeKey::new(1);
 
-fn setup(s: &mut KotoState, _waker: Waker) {
+fn setup(s: &mut KotoState, waker: Waker) {
     if !rune::is_headless() {
         s.start_audio(true);
+        s.start_asr(waker);
     }
 }
 
@@ -59,6 +60,10 @@ fn main() {
             }),
             ("settings", |s: &mut KotoState| {
                 s.active_panel = ActivePanel::Settings
+            }),
+            ("transcription", |s: &mut KotoState| {
+                s.active_panel = ActivePanel::Settings;
+                s.settings_tab = SettingsTab::Transcription;
             }),
             ("history", |s: &mut KotoState| {
                 s.active_panel = ActivePanel::History

@@ -114,7 +114,7 @@ mod tests {
     }
 
     #[test]
-    fn floating_settings_switches_tabs_and_adjusts_audio_controls() {
+    fn floating_settings_switches_tabs_and_adjusts_audio_and_asr_controls() {
         let mut state = KotoState::new();
         state.active_panel = ActivePanel::Settings;
         state.input_devices = vec![
@@ -132,6 +132,14 @@ mod tests {
         let mut rt = Runtime::new(state, view, (960.0, 640.0), Env::new(true, 1.0));
         rt.frame(0.0);
 
+        assert_eq!(rt.state.settings_tab, SettingsTab::General);
+        assert!(rt.find("settings-general-tab").is_some());
+
+        let (a_x, a_y) = rt.find("tab-audio").unwrap();
+        rt.pointer_down(a_x, a_y);
+        rt.pointer_up(a_x, a_y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.settings_tab, SettingsTab::Audio);
         assert!(rt.find("settings-audio-tab").is_some());
         assert!(rt.find("mic-dropdown-trigger").is_some());
 
@@ -163,14 +171,39 @@ mod tests {
         rt.pointer_down(m_x, m_y);
         rt.pointer_up(m_x, m_y);
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.settings_tab, SettingsTab::Models);
+        assert_eq!(rt.state.settings_tab, SettingsTab::Transcription);
         assert!(rt.find("settings-models-tab").is_some());
+        assert!(rt.find("asr-status-banner").is_some());
+        assert!(rt.find("custom-local-card").is_some());
+
+        assert!(rt.state.asr_settings.live_preview);
+        let (lp_x, lp_y) = rt.find("toggle-live-preview").unwrap();
+        rt.pointer_down(lp_x, lp_y);
+        rt.pointer_up(lp_x, lp_y);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.asr_settings.live_preview);
+
+        let (cpu_x, cpu_y) = rt.find("exec-cpu").unwrap();
+        rt.pointer_down(cpu_x, cpu_y);
+        rt.pointer_up(cpu_x, cpu_y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.asr_settings.execution_mode,
+            koto_asr::ExecutionMode::Cpu
+        );
 
         let (o_x, o_y) = rt.find("tab-overlay").unwrap();
         rt.pointer_down(o_x, o_y);
         rt.pointer_up(o_x, o_y);
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.settings_tab, SettingsTab::OverlaySafety);
+        assert_eq!(rt.state.settings_tab, SettingsTab::Overlay);
         assert!(rt.find("settings-overlay-tab").is_some());
+
+        let (s_x, s_y) = rt.find("tab-safety").unwrap();
+        rt.pointer_down(s_x, s_y);
+        rt.pointer_up(s_x, s_y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.settings_tab, SettingsTab::Safety);
+        assert!(rt.find("settings-safety-tab").is_some());
     }
 }

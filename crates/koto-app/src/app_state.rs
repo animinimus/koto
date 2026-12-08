@@ -1,4 +1,9 @@
+use koto_asr::{
+    AsrController, AsrSettings, DownloadStatus, EngineLoadState, ExecutionMode, ModelId,
+    TranscriptSnapshot,
+};
 use koto_audio::{AudioEngine, AudioSnapshot, InputDeviceInfo, MicStatus};
+use rune::Waker;
 
 use crate::dither::shader::FieldShaderUniforms;
 use crate::dither::{AcousticFieldState, AudioTelemetry, DitherConfig, SharedVisualState};
@@ -15,9 +20,11 @@ pub enum ActivePanel {
 /// Active section in the floating Settings panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
+    General,
     Audio,
-    Models,
-    OverlaySafety,
+    Transcription,
+    Overlay,
+    Safety,
 }
 
 /// Root application state for Koto's Rune shell.
@@ -25,6 +32,10 @@ pub struct KotoState {
     pub theme: ThemeTokens,
     pub audio: Option<AudioEngine>,
     pub audio_snap: AudioSnapshot,
+    pub asr: Option<AsrController>,
+    pub asr_settings: AsrSettings,
+    pub asr_snap: TranscriptSnapshot,
+    pub asr_download: DownloadStatus,
     pub input_devices: Vec<InputDeviceInfo>,
     pub mic_dropdown_open: bool,
     pub active_panel: ActivePanel,
@@ -47,10 +58,14 @@ impl KotoState {
             theme,
             audio: None,
             audio_snap: AudioSnapshot::default(),
+            asr: None,
+            asr_settings: AsrSettings::default(),
+            asr_snap: TranscriptSnapshot::default(),
+            asr_download: DownloadStatus::Idle,
             input_devices: Vec::new(),
             mic_dropdown_open: false,
             active_panel: ActivePanel::None,
-            settings_tab: SettingsTab::Audio,
+            settings_tab: SettingsTab::General,
             shared,
             field,
             uniforms: FieldShaderUniforms::new(initial),
@@ -68,6 +83,20 @@ impl KotoState {
             self.audio_snap = engine.snapshot();
             self.audio = Some(engine);
             self.shared.is_listening = listening;
+        }
+    }
+
+    /// Starts the local ONNX speech recognition controller (skipped headlessly).
+    pub fn start_asr(&mut self, waker: Waker) {
+        if self.asr.is_none()
+            && let Some(audio) = &self.audio
+        {
+            let controller = AsrController::start(audio.clone());
+            controller.set_notify_callback(move || waker());
+            self.asr_settings = controller.settings();
+            self.asr_snap = controller.transcript_snapshot();
+            self.asr_download = controller.download_status();
+            self.asr = Some(controller);
         }
     }
 
@@ -151,6 +180,75 @@ impl KotoState {
         self.sync_uniforms();
     }
 
+    pub fn select_asr_model(&mut self, model_id: ModelId) {
+        self.asr_settings.active_model = model_id;
+        if let Some(asr) = &self.asr {
+            asr.select_model(model_id);
+        }
+    }
+
+    pub fn set_asr_execution_mode(&mut self, mode: ExecutionMode) {
+        self.asr_settings.execution_mode = mode;
+        if let Some(asr) = &self.asr {
+            asr.set_execution_mode(mode);
+        }
+    }
+
+    pub fn set_asr_live_preview(&mut self, enabled: bool) {
+        self.asr_settings.live_preview = enabled;
+        if let Some(asr) = &self.asr {
+            asr.set_live_preview(enabled);
+        }
+    }
+
+    pub fn set_custom_model_dir(&mut self, dir: Option<String>) {
+        let cleaned = dir
+            .map(|s| s.trim().trim_matches('"').to_string())
+            .filter(|s| !s.is_empty());
+        if cleaned.is_some() {
+            self.asr_settings.active_model = ModelId::CustomLocal;
+        }
+        self.asr_settings.custom_model_dir = cleaned.clone();
+        if let Some(asr) = &self.asr {
+            asr.set_custom_model_dir(cleaned);
+        }
+    }
+
+    pub fn clear_custom_model_dir(&mut self) {
+        let was_custom = self.asr_settings.active_model == ModelId::CustomLocal;
+        self.set_custom_model_dir(None);
+        if was_custom {
+            self.select_asr_model(ModelId::ParakeetRealtime120m);
+        }
+    }
+
+    pub fn download_asr_model(&mut self, model_id: ModelId) {
+        if let Some(asr) = &self.asr {
+            asr.download_model(model_id);
+            self.asr_download = asr.download_status();
+        }
+    }
+
+    pub fn cancel_asr_download(&mut self) {
+        if let Some(asr) = &self.asr {
+            asr.cancel_download();
+            self.asr_download = asr.download_status();
+        }
+    }
+
+    pub fn delete_asr_model(&mut self, model_id: ModelId) {
+        if let Some(asr) = &self.asr {
+            asr.delete_installed_model(model_id);
+        }
+    }
+
+    pub fn is_asr_busy(&self) -> bool {
+        matches!(self.asr_download, DownloadStatus::Running { .. })
+            || matches!(self.asr_snap.engine_state, EngineLoadState::Loading(_))
+            || self.asr_snap.is_speaking
+            || !self.asr_snap.interim_text.is_empty()
+    }
+
     /// Advances physics using live microphone telemetry and pushes updated shader uniforms.
     pub fn step_frame(&mut self, t: f64) {
         let dt = match self.last_poll_t {
@@ -169,6 +267,12 @@ impl KotoState {
             (AudioTelemetry::default(), false)
         };
 
+        if let Some(asr) = &self.asr {
+            self.asr_snap = asr.transcript_snapshot();
+            self.asr_download = asr.download_status();
+            self.asr_settings = asr.settings();
+        }
+
         self.shared.mic_unavailable = mic_unavailable;
         self.last_envelope = telemetry.envelope;
 
@@ -176,9 +280,13 @@ impl KotoState {
         self.sync_uniforms();
     }
 
-    /// Frame cadence matching `koto-gpui`: ~60 FPS when active, ~16 FPS calm idle breathing.
+    /// Frame cadence matching `koto-gpui`: ~60 FPS when active/loading/downloading, ~16 FPS calm idle breathing.
     pub fn next_frame_delay_ms(&self) -> u64 {
-        if self.last_envelope > 0.015 || self.dragging_canvas || self.field.is_animating() {
+        if self.last_envelope > 0.015
+            || self.dragging_canvas
+            || self.field.is_animating()
+            || self.is_asr_busy()
+        {
             16
         } else {
             62

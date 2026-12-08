@@ -61,9 +61,26 @@ pub static PIP_ON: Icon = Icon {
     body: r#"<g fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M11.5 20H10c-3.771 0-5.657 0-6.828-1.172S2 15.771 2 12s0-5.657 1.172-6.828S6.229 4 10 4h4c3.771 0 5.657 0 6.828 1.172C21.947 6.29 21.998 8.06 22 11.5"/><path d="M20.5 14h-5a1.5 1.5 0 0 0-1.5 1.5v3a1.5 1.5 0 0 0 1.5 1.5h5a1.5 1.5 0 0 0 1.5-1.5v-3a1.5 1.5 0 0 0-1.5-1.5Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M11 9.5V12c.047.574-.397 1.024-1 1H7.5M6 8l4 4"/></g>"#,
 };
 
-#[allow(dead_code)]
 pub static DOWNLOAD_01: Icon = Icon {
     name: "download-01",
     view: 24.0,
     body: r#"<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 15V4m0 11l-4-4m4 4l4-4M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"/>"#,
+};
+
+pub static DELETE_02: Icon = Icon {
+    name: "delete-02",
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19.5 5.5L18.88 15.525C18.722 18.086 18.643 19.367 18 20.288A4 4 0 0 1 16.92 21.3C15.96 22 14.677 22 12.11 22H11.89C9.323 22 8.04 22 7.08 21.3A4 4 0 0 1 6 20.288C5.357 19.367 5.278 18.086 5.12 15.525L4.5 5.5M3 5.5H21M16.056 5.5L15.373 4.092C14.92 3.156 14.693 2.689 14.302 2.397A2 2 0 0 0 13.78 2.126C13.314 2 12.794 2 11.755 2H12.245C11.206 2 10.686 2 10.22 2.126A2 2 0 0 0 9.698 2.397C9.307 2.689 9.08 3.156 8.627 4.092L7.944 5.5"/>"#,
+};
+
+pub static SHIELD_01: Icon = Icon {
+    name: "shield-01",
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 21c5.2-1.65 8-5.15 8-10.2V5.3L12 3L4 5.3v5.5C4 15.85 6.8 19.35 12 21Z"/>"#,
+};
+
+pub static SLIDERS_HORIZONTAL: Icon = Icon {
+    name: "sliders-horizontal",
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 7h10m4 0h2M4 17h4m4 0h8M14 5v4M8 15v4"/>"#,
 };
