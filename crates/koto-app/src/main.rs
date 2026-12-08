@@ -29,7 +29,7 @@ fn on_key(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {
         return false;
     }
     match &ev.key {
-        Key::Text(t) if t == " " && s.active_panel == ActivePanel::None => {
+        Key::Text(t) if t == " " => {
             s.toggle_listening();
             true
         }
@@ -75,4 +75,27 @@ fn main() {
         .srgb_blend(true)
         .prewarm_effects(true)
         .run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn space_toggles_listening_while_settings_panel_is_open() {
+        let mut state = KotoState::new();
+        state.active_panel = ActivePanel::Settings;
+        let mut rt = Runtime::new(state, ui::view, (960.0, 640.0), Env::new(true, 1.0));
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+
+        assert!(!rt.state.shared.is_listening);
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.shared.is_listening);
+    }
 }
