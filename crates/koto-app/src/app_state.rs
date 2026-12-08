@@ -182,6 +182,15 @@ impl KotoState {
         self.sync_uniforms();
     }
 
+    pub fn set_dark_mode(&mut self, dark: bool) {
+        self.theme = if dark {
+            ThemeTokens::dark()
+        } else {
+            ThemeTokens::light()
+        };
+        self.sync_uniforms();
+    }
+
     pub fn select_asr_model(&mut self, model_id: ModelId) {
         self.asr_delete_error = None;
         self.asr_settings.active_model = model_id;

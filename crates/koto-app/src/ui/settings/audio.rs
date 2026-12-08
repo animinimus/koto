@@ -9,16 +9,18 @@ use crate::ui::settings::widgets::{device_option, stepper_row};
 pub fn render(s: &KotoState) -> El {
     let t = &s.theme;
     let snap = &s.audio_snap;
-    let (device_label, status_label) = match &snap.status {
-        MicStatus::Listening {
-            device_name,
-            sample_rate,
-        } => (device_name.clone(), format!("Active · {} Hz", sample_rate)),
-        MicStatus::Paused { device_name } => (
-            device_name.clone(),
-            "Paused (press Space to listen)".to_string(),
-        ),
-        MicStatus::Unavailable(reason) => ("No active microphone".to_string(), reason.clone()),
+    let status_line = match &snap.status {
+        MicStatus::Listening { device_name, .. } => device_name.clone(),
+        MicStatus::Paused { device_name } => {
+            format!("{device_name} · Paused (press Space to listen)")
+        }
+        MicStatus::Unavailable(reason) => reason.clone(),
+    };
+    let device_label = match &snap.status {
+        MicStatus::Listening { device_name, .. } | MicStatus::Paused { device_name } => {
+            device_name.clone()
+        }
+        MicStatus::Unavailable(_) => "No active microphone".to_string(),
     };
 
     let meter_frac = snap.telemetry.envelope.clamp(0.0, 1.0);
@@ -83,7 +85,7 @@ pub fn render(s: &KotoState) -> El {
                 ),
         )
         .child(
-            text(format!("{device_label} · {status_label}"))
+            text(status_line)
                 .key("audio-status-line")
                 .w_full()
                 .truncate()

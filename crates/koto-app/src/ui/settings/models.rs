@@ -121,22 +121,9 @@ pub fn render(s: &KotoState) -> El {
         .justify_between()
         .gap(12.0)
         .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text("Hardware Execution")
-                        .font(TextStyle::new(13.5, 500.0))
-                        .color(t.text_primary),
-                )
-                .child(
-                    text(ExecutionMode::AutoDirectMl.description())
-                        .w_full()
-                        .wrap()
-                        .font(TextStyle::new(12.0, 400.0))
-                        .color(t.text_muted),
-                ),
+            text("Hardware Execution")
+                .font(TextStyle::new(13.5, 500.0))
+                .color(t.text_primary),
         )
         .child(
             row()

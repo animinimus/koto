@@ -1,4 +1,4 @@
-use rune::{Color, El, TextStyle, Transition, col, el, icon, row, text};
+use rune::{Color, El, Key, Mods, TextStyle, Transition, col, el, icon, row, text};
 
 use crate::app_state::KotoState;
 use crate::assets::CANCEL_01;
@@ -50,6 +50,14 @@ pub fn floating_card_overlay(
         .role("dialog")
         .label(title)
         .modal(true, KotoState::close_panel)
+        .on_key_preview(|s: &mut KotoState, ev, _| {
+            if ev.mods == Mods::default() && matches!(&ev.key, Key::Text(t) if t == " ") {
+                s.toggle_listening();
+                true
+            } else {
+                false
+            }
+        })
         .transition(Transition::none())
         .size(size.0, size.1)
         .padding(22.0)

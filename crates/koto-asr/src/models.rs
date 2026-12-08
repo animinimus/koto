@@ -134,22 +134,6 @@ impl ExecutionMode {
             ExecutionMode::Cpu => "CPU",
         }
     }
-
-    pub fn description(self) -> &'static str {
-        match self {
-            ExecutionMode::AutoDirectMl => {
-                #[cfg(target_os = "macos")]
-                {
-                    "CoreML accelerates ONNX on Apple Silicon with automatic CPU fallback."
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    "DirectML accelerates ONNX on Windows GPUs with automatic CPU fallback."
-                }
-            }
-            ExecutionMode::Cpu => "Runs ONNX Runtime strictly on CPU threads.",
-        }
-    }
 }
 
 /// Persisted ASR configuration saved in the user's local Koto data directory.
