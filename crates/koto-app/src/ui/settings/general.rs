@@ -1,9 +1,10 @@
 use rune::{El, TextStyle, col, row, text};
 
 use crate::app_state::KotoState;
+use crate::settings_store::DictationMode;
 use crate::ui::settings::widgets::{pill_button, status_pill, surface_card};
 
-/// General tab: startup, close-to-tray, global dictation shortcut, and theme appearance.
+/// General tab: startup, close-to-tray, dictation mode, shortcut, and theme appearance.
 pub fn render(s: &KotoState) -> El {
     let t = &s.theme;
 
@@ -39,6 +40,40 @@ pub fn render(s: &KotoState) -> El {
             .child(status_pill("Upcoming", t.accent_primary, t)),
     );
 
+    let dictation_mode_card = surface_card(
+        "general-mode-card",
+        t,
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(12.0)
+            .child(
+                text("Dictation Mode")
+                    .font(TextStyle::new(13.5, 500.0))
+                    .color(t.text_primary),
+            )
+            .child(
+                row()
+                    .center_y()
+                    .gap(6.0)
+                    .child(pill_button(
+                        "mode-toggle",
+                        "Toggle",
+                        s.app_settings.dictation_mode == DictationMode::Toggle,
+                        t,
+                        |s: &mut KotoState| s.set_dictation_mode(DictationMode::Toggle),
+                    ))
+                    .child(pill_button(
+                        "mode-ptt",
+                        "Push-to-Talk",
+                        s.app_settings.dictation_mode == DictationMode::PushToTalk,
+                        t,
+                        |s: &mut KotoState| s.set_dictation_mode(DictationMode::PushToTalk),
+                    )),
+            ),
+    );
+
     let hotkey_card = surface_card(
         "general-hotkey-card",
         t,
@@ -52,7 +87,7 @@ pub fn render(s: &KotoState) -> El {
                     .font(TextStyle::new(13.5, 500.0))
                     .color(t.text_primary),
             )
-            .child(status_pill("Left Ctrl + Alt + Space", t.text_dim, t)),
+            .child(status_pill("Ctrl + Alt + Space", t.text_dim, t)),
     );
 
     let theme_card = surface_card(
@@ -95,6 +130,7 @@ pub fn render(s: &KotoState) -> El {
         .gap(12.0)
         .child(startup_card)
         .child(close_to_tray_card)
+        .child(dictation_mode_card)
         .child(hotkey_card)
         .child(theme_card)
 }

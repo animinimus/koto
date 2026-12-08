@@ -68,6 +68,7 @@ pub fn view(s: &KotoState, cx: &mut Cx<KotoState>) -> El {
 mod tests {
     use super::*;
     use crate::app_state::SettingsTab;
+    use crate::settings_store::DictationMode;
     use koto_audio::InputDeviceInfo;
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
@@ -136,6 +137,21 @@ mod tests {
         assert!(rt.find("settings-general-tab").is_some());
         assert!(rt.find("general-tray-card").is_some());
 
+        let (ptt_x, ptt_y) = rt.find("mode-ptt").unwrap();
+        rt.pointer_down(ptt_x, ptt_y);
+        rt.pointer_up(ptt_x, ptt_y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.app_settings.dictation_mode,
+            DictationMode::PushToTalk
+        );
+
+        let (tog_x, tog_y) = rt.find("mode-toggle").unwrap();
+        rt.pointer_down(tog_x, tog_y);
+        rt.pointer_up(tog_x, tog_y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.app_settings.dictation_mode, DictationMode::Toggle);
+
         let (lt_x, lt_y) = rt.find("theme-light").unwrap();
         rt.pointer_down(lt_x, lt_y);
         rt.pointer_up(lt_x, lt_y);
@@ -155,6 +171,21 @@ mod tests {
         assert_eq!(rt.state.settings_tab, SettingsTab::Audio);
         assert!(rt.find("settings-audio-tab").is_some());
         assert!(rt.find("mic-dropdown-trigger").is_some());
+        assert!(rt.find("audio-chimes-card").is_some());
+
+        assert!(rt.state.app_settings.start_chime);
+        let (cs_x, cs_y) = rt.find("chime-start-toggle").unwrap();
+        rt.pointer_down(cs_x, cs_y);
+        rt.pointer_up(cs_x, cs_y);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.app_settings.start_chime);
+
+        assert!(rt.state.app_settings.stop_chime);
+        let (ce_x, ce_y) = rt.find("chime-stop-toggle").unwrap();
+        rt.pointer_down(ce_x, ce_y);
+        rt.pointer_up(ce_x, ce_y);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.app_settings.stop_chime);
 
         let initial_sens = rt.state.shared.config.sensitivity;
         let (inc_x, inc_y) = rt.find("sens-inc").unwrap();

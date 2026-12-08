@@ -52,7 +52,7 @@ pub fn floating_card_overlay(
         .modal(true, KotoState::close_panel)
         .on_key_preview(|s: &mut KotoState, ev, _| {
             if ev.mods == Mods::default() && matches!(&ev.key, Key::Text(t) if t == " ") {
-                s.toggle_listening();
+                s.handle_space_key_down();
                 true
             } else {
                 false

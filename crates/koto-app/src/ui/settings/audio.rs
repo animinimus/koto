@@ -3,7 +3,7 @@ use rune::{El, ScrollSpec, TextStyle, col, el, icon, row, text};
 
 use crate::app_state::KotoState;
 use crate::assets::ARROW_DOWN_01;
-use crate::ui::settings::widgets::{device_option, stepper_row};
+use crate::ui::settings::widgets::{device_option, pill_button, stepper_row, surface_card};
 
 /// Audio tab: live input meter, input device selector, and field sensitivity tuning.
 pub fn render(s: &KotoState) -> El {
@@ -199,6 +199,40 @@ pub fn render(s: &KotoState) -> El {
         device_section = device_section.child(device_list);
     }
 
+    let chimes_row = surface_card(
+        "audio-chimes-card",
+        t,
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(12.0)
+            .child(
+                text("Dictation Chimes")
+                    .font(TextStyle::new(13.5, 500.0))
+                    .color(t.text_primary),
+            )
+            .child(
+                row()
+                    .center_y()
+                    .gap(6.0)
+                    .child(pill_button(
+                        "chime-start-toggle",
+                        "Start",
+                        s.app_settings.start_chime,
+                        t,
+                        |s: &mut KotoState| s.toggle_start_chime(),
+                    ))
+                    .child(pill_button(
+                        "chime-stop-toggle",
+                        "Stop",
+                        s.app_settings.stop_chime,
+                        t,
+                        |s: &mut KotoState| s.toggle_stop_chime(),
+                    )),
+            ),
+    );
+
     let sensitivity_row = stepper_row(
         "sens",
         "Input Sensitivity",
@@ -222,5 +256,6 @@ pub fn render(s: &KotoState) -> El {
         .gap(18.0)
         .child(meter_section)
         .child(device_section)
+        .child(chimes_row)
         .child(sensitivity_row)
 }

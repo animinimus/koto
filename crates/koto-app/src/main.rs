@@ -1,20 +1,28 @@
 mod app_state;
 mod assets;
+mod chimes;
 mod dither;
+mod settings_store;
 mod theme;
 mod ui;
 
 use std::time::Duration;
 
-use rune::{App, AppSpec, Key, KeyEvent, Mods, Titlebar, Tx, WakeKey, Waker};
+use rune::{
+    App, AppSpec, GlobalShortcutEvent, Key, KeyEvent, Mods, ShortcutPhase, Titlebar, Tx, WakeKey,
+    Waker,
+};
 
 use crate::app_state::{ActivePanel, KotoState, SettingsTab};
+use crate::settings_store::DictationMode;
 
 const FIELD_WAKE: WakeKey = WakeKey::new(1);
 
 fn setup(s: &mut KotoState, waker: Waker) {
     if !rune::is_headless() {
-        s.start_audio(true);
+        s.init_preferences();
+        let start_listening = s.app_settings.dictation_mode == DictationMode::Toggle;
+        s.start_audio(start_listening);
         s.start_asr(waker);
     }
 }
@@ -31,7 +39,7 @@ fn on_key(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {
     }
     match &ev.key {
         Key::Text(t) if t == " " => {
-            s.toggle_listening();
+            s.handle_space_key_down();
             true
         }
         Key::Escape if s.mic_dropdown_open => {
@@ -43,6 +51,30 @@ fn on_key(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+fn on_key_up_capture(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {
+    if s.app_settings.dictation_mode == DictationMode::PushToTalk
+        && matches!(&ev.key, Key::Text(t) if t == " ")
+    {
+        s.set_listening(false);
+        return true;
+    }
+    false
+}
+
+fn on_global_dictation_shortcut(s: &mut KotoState, ev: GlobalShortcutEvent, _: &mut Tx) {
+    match s.app_settings.dictation_mode {
+        DictationMode::Toggle => {
+            if ev.phase == ShortcutPhase::Pressed {
+                s.toggle_listening();
+            }
+        }
+        DictationMode::PushToTalk => match ev.phase {
+            ShortcutPhase::Pressed => s.set_listening(true),
+            ShortcutPhase::Released => s.set_listening(false),
+        },
     }
 }
 
@@ -79,6 +111,8 @@ fn main() {
         .titlebar(titlebar)
         .srgb_blend(true)
         .prewarm_effects(true)
+        .on_key_up_capture(on_key_up_capture)
+        .global_shortcut_hold("ctrl+alt+space", on_global_dictation_shortcut)
         .run();
 }
 
@@ -102,5 +136,34 @@ mod tests {
         });
         rt.frame(1.0 / 60.0);
         assert!(rt.state.shared.is_listening);
+    }
+
+    #[test]
+    fn push_to_talk_holds_and_releases_listening_on_space() {
+        let spec = AppSpec {
+            on_key: Some(on_key),
+            ..AppSpec::new("Koto", (960.0, 640.0), KotoState::new, ui::view)
+        };
+        let mut rt = App::new(spec)
+            .on_key_up_capture(on_key_up_capture)
+            .headless_runtime((960.0, 640.0), Env::new(true, 1.0));
+        rt.update(|s, _| s.set_dictation_mode(DictationMode::PushToTalk));
+        rt.frame(0.0);
+
+        assert!(!rt.state.shared.is_listening);
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.shared.is_listening);
+
+        let consumed = rt.key_up(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(consumed);
+        assert!(!rt.state.shared.is_listening);
     }
 }
