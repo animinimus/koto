@@ -1,84 +1,12 @@
 pub mod dock;
+pub mod history;
+pub mod settings;
 pub mod titlebar;
+mod window_shell;
 
-use rune::{Color, Cursor, Cx, Drag, El, Phase, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Cursor, Cx, Drag, El, Phase, Tx, col, el};
 
-use crate::app_state::{ActivePanel, KotoState};
-use crate::assets::CANCEL_01;
-
-fn panel_overlay(s: &KotoState) -> Option<El> {
-    let (key, title, subtitle) = match s.active_panel {
-        ActivePanel::None => return None,
-        ActivePanel::History => (
-            "history-panel",
-            "History",
-            "Completed dictations will appear here once SQLite history is wired.",
-        ),
-        ActivePanel::Settings => (
-            "settings-panel",
-            "Settings",
-            "Audio, transcription models, hotkeys, and safe mode tabs will land here next.",
-        ),
-    };
-
-    let t = &s.theme;
-    let close_btn = el()
-        .key("panel-close")
-        .role("button")
-        .label("Close")
-        .size(28.0, 28.0)
-        .radius(8.0)
-        .center()
-        .hover(t.bg_surface_hover)
-        .press(t.bg_surface)
-        .on_press(|s: &mut KotoState| s.close_panel())
-        .child(icon(&CANCEL_01, 14.0).color(t.text_muted));
-
-    let header = row()
-        .key("panel-header")
-        .w_full()
-        .center_y()
-        .justify_between()
-        .child(
-            text(title)
-                .key("panel-title")
-                .font(TextStyle::new(15.0, 600.0))
-                .color(t.text_primary),
-        )
-        .child(close_btn);
-
-    let card = col()
-        .key(key)
-        .role("dialog")
-        .label(title)
-        .modal(true, KotoState::close_panel)
-        .w(440.0)
-        .padding(22.0)
-        .gap(12.0)
-        .radius(16.0)
-        .backdrop_blur(22.0)
-        .fill(t.bg_glass_elevated)
-        .border(1.0, t.border_strong)
-        .shadow(10.0, 32.0, Color::BLACK.alpha(0.45))
-        .child(header)
-        .child(
-            text(subtitle)
-                .key("panel-placeholder")
-                .w_full()
-                .wrap()
-                .font(TextStyle::new(13.0, 400.0))
-                .color(t.text_muted),
-        );
-
-    Some(
-        el().key("panel-scrim")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .center()
-            .fill(Color::BLACK.alpha(0.24))
-            .on_background_press(|s: &mut KotoState| s.close_panel())
-            .child(card),
-    )
-}
+use crate::app_state::KotoState;
 
 fn handle_canvas_drag(s: &mut KotoState, d: &mut Drag, tx: &mut Tx) {
     s.field.set_canvas_size(d.w, d.h);
@@ -112,17 +40,13 @@ pub fn view(s: &KotoState, cx: &mut Cx<KotoState>) -> El {
         .grow(1.0)
         .on_drag(handle_canvas_drag);
 
-    let mut workspace = col()
+    let workspace = col()
         .key("koto-workspace")
         .w_full()
         .grow(1.0)
         .child(dither_field)
         .child(interactive_stage)
         .child(dock::render(s));
-
-    if let Some(panel) = panel_overlay(s) {
-        workspace = workspace.child(panel);
-    }
 
     col()
         .key("koto-root")
@@ -136,10 +60,12 @@ pub fn view(s: &KotoState, cx: &mut Cx<KotoState>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    use crate::app_state::SettingsTab;
+    use koto_audio::InputDeviceInfo;
+    use rune::{Env, Runtime};
 
     #[test]
-    fn main_ui_mounts_dock_and_toggles_panels_and_mic() {
+    fn main_ui_mounts_dock_and_toggles_secondary_windows_and_mic() {
         let mut rt = Runtime::new(KotoState::new(), view, (960.0, 640.0), Env::new(true, 1.0));
         rt.frame(0.0);
 
@@ -149,6 +75,8 @@ mod tests {
         assert!(rt.find("dock-mic").is_some());
         assert!(rt.find("dock-settings").is_some());
         assert!(!rt.state.shared.is_listening);
+        assert!(!rt.state.is_settings_open());
+        assert!(!rt.state.is_history_open());
 
         let (mx, my) = rt.find("dock-mic").unwrap();
         rt.pointer_down(mx, my);
@@ -160,15 +88,84 @@ mod tests {
         rt.pointer_down(sx, sy);
         rt.pointer_up(sx, sy);
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.active_panel, ActivePanel::Settings);
-        assert!(rt.find("settings-panel").is_some());
+        assert!(rt.state.is_settings_open());
 
-        rt.key(KeyEvent {
-            key: Key::Escape,
-            mods: Mods::default(),
-        });
+        let (sx2, sy2) = rt.find("dock-settings").unwrap();
+        rt.pointer_down(sx2, sy2);
+        rt.pointer_up(sx2, sy2);
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.active_panel, ActivePanel::None);
-        assert!(rt.find("settings-panel").is_none());
+        assert!(!rt.state.is_settings_open());
+
+        let (hx, hy) = rt.find("dock-history").unwrap();
+        rt.pointer_down(hx, hy);
+        rt.pointer_up(hx, hy);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.is_history_open());
+    }
+
+    #[test]
+    fn settings_window_switches_tabs_and_adjusts_audio_controls() {
+        let mut state = KotoState::new();
+        state.input_devices = vec![
+            InputDeviceInfo {
+                id: "dev-1".to_string(),
+                name: "Studio Mic".to_string(),
+                is_default: true,
+            },
+            InputDeviceInfo {
+                id: "dev-2".to_string(),
+                name: "Headset Mic".to_string(),
+                is_default: false,
+            },
+        ];
+        let mut rt = Runtime::new(state, settings::view, (760.0, 520.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        assert!(rt.find("settings-audio-tab").is_some());
+        assert!(rt.find("mic-dropdown-trigger").is_some());
+
+        let initial_sens = rt.state.shared.config.sensitivity;
+        let (inc_x, inc_y) = rt.find("sens-inc").unwrap();
+        rt.pointer_down(inc_x, inc_y);
+        rt.pointer_up(inc_x, inc_y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.shared.config.sensitivity > initial_sens);
+
+        let (dd_x, dd_y) = rt.find("mic-dropdown-trigger").unwrap();
+        rt.pointer_down(dd_x, dd_y);
+        rt.pointer_up(dd_x, dd_y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.mic_dropdown_open);
+        assert!(rt.find("mic-device-1").is_some());
+
+        let (d_x, d_y) = rt.find("mic-device-1").unwrap();
+        rt.pointer_down(d_x, d_y);
+        rt.pointer_up(d_x, d_y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.audio_snap.selected_device_id.as_deref(), Some("dev-2"));
+        assert!(!rt.state.mic_dropdown_open);
+
+        let (m_x, m_y) = rt.find("tab-models").unwrap();
+        rt.pointer_down(m_x, m_y);
+        rt.pointer_up(m_x, m_y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.settings_tab, SettingsTab::Models);
+        assert!(rt.find("settings-models-tab").is_some());
+
+        let (o_x, o_y) = rt.find("tab-overlay").unwrap();
+        rt.pointer_down(o_x, o_y);
+        rt.pointer_up(o_x, o_y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.settings_tab, SettingsTab::OverlaySafety);
+        assert!(rt.find("settings-overlay-tab").is_some());
+    }
+
+    #[test]
+    fn history_window_renders_empty_state() {
+        let mut rt = Runtime::new(KotoState::new(), history::view, (680.0, 480.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("history-window").is_some());
+        assert!(rt.find("history-empty-title").is_some());
+        assert!(rt.find("close-history").is_some());
     }
 }

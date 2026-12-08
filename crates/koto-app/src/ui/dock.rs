@@ -1,6 +1,6 @@
 use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
 
-use crate::app_state::{ActivePanel, KotoState};
+use crate::app_state::KotoState;
 use crate::assets::{CLOCK_01, MIC_01, MIC_OFF_01, SETTINGS_02};
 use crate::theme::ThemeTokens;
 
@@ -73,9 +73,9 @@ pub fn render(s: &KotoState) -> El {
             "dock-history",
             "History",
             &CLOCK_01,
-            s.active_panel == ActivePanel::History,
+            s.is_history_open(),
             theme,
-            |s, _| s.toggle_history(),
+            |s, tx| s.toggle_history(tx),
         ))
         .child(dock_icon_button(
             "dock-mic",
@@ -93,9 +93,9 @@ pub fn render(s: &KotoState) -> El {
             "dock-settings",
             "Settings",
             &SETTINGS_02,
-            s.active_panel == ActivePanel::Settings,
+            s.is_settings_open(),
             theme,
-            |s, _| s.toggle_settings(),
+            |s, tx| s.toggle_settings(tx),
         ));
 
     let hint = el().key("dock-hint-slot").h(16.0).center().child(
