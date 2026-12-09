@@ -294,8 +294,8 @@ fn run_audio_worker(
             }
             AudioCommand::Cancel => {
                 state.wants_listening = false;
-                shared.frame_ring.clear();
                 state.sync_stream(&shared);
+                shared.frame_ring.clear();
             }
             AudioCommand::SetMonitoring(monitoring) => {
                 state.wants_monitoring = monitoring;

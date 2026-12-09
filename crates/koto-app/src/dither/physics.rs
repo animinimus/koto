@@ -28,6 +28,7 @@ impl AcousticFieldState {
             last_onset_count: 0,
             ripples: Vec::with_capacity(MAX_SHADER_RIPPLES),
             wake: VecDeque::with_capacity(MAX_WAKE_NODES),
+            pending_wake_break: false,
             pointer_plate: None,
             pointer_energy: 0.0,
             parting: 0.0,
@@ -92,10 +93,12 @@ impl AcousticFieldState {
 
     /// Handles pointer press on the canvas: emits one circular click ripple and anchors a wake stroke.
     pub fn pointer_down_local(&mut self, lx: f32, ly: f32) {
+        self.pending_wake_break = true;
         let Some((plate_x, plate_y)) = self.local_to_plate(lx, ly) else {
             self.pointer_plate = None;
             return;
         };
+        self.pending_wake_break = false;
         self.pointer_plate = Some((plate_x, plate_y));
         self.pointer_energy = 1.0;
         self.spawn_ripple(plate_x, plate_y, 0.52, self.centroid);
@@ -112,12 +115,14 @@ impl AcousticFieldState {
     pub fn pointer_move_local(&mut self, lx: f32, ly: f32) {
         let Some((plate_x, plate_y)) = self.local_to_plate(lx, ly) else {
             self.pointer_plate = None;
+            self.pending_wake_break = true;
             return;
         };
         self.pointer_plate = Some((plate_x, plate_y));
         self.pointer_energy = 1.0;
 
-        let Some(&head) = self.wake.front() else {
+        if self.pending_wake_break || self.wake.is_empty() {
+            self.pending_wake_break = false;
             self.push_wake_node(WakeNode {
                 x: plate_x,
                 y: plate_y,
@@ -125,6 +130,9 @@ impl AcousticFieldState {
                 strength: 0.0,
                 connected: false,
             });
+            return;
+        }
+        let Some(&head) = self.wake.front() else {
             return;
         };
 
@@ -172,6 +180,7 @@ impl AcousticFieldState {
     /// Ends pointer drag while allowing existing wake waves to propagate and dissipate naturally.
     pub fn pointer_up_local(&mut self) {
         self.pointer_plate = None;
+        self.pending_wake_break = false;
     }
 
     fn push_wake_node(&mut self, node: WakeNode) {
@@ -204,14 +213,19 @@ impl AcousticFieldState {
         for node in &mut self.wake {
             node.age += dt;
         }
-        while self
-            .wake
-            .back()
-            .is_some_and(|node| node.age > WAKE_MAX_AGE_SECS)
-        {
-            self.wake.pop_back();
+        while let Some(node) = self.wake.back() {
+            let keep_held_anchor = self.wake.len() == 1
+                && self.pointer_plate.is_some()
+                && !node.connected
+                && node.strength == 0.0;
+            if node.age > WAKE_MAX_AGE_SECS && !keep_held_anchor {
+                self.wake.pop_back();
+            } else {
+                break;
+            }
         }
         if self.wake.len() == 1
+            && self.pointer_plate.is_none()
             && let Some(only) = self.wake.front()
             && !only.connected
             && only.strength == 0.0

@@ -195,3 +195,43 @@ fn pointer_click_emits_single_ripple_and_drag_builds_continuous_wake() {
         "expected wake to dissipate naturally"
     );
 }
+
+#[test]
+fn press_outside_plate_preserves_stroke_break_and_slow_hold_keeps_anchor() {
+    let mut field = AcousticFieldState::new();
+    let config = DitherConfig::default();
+    let silence = AudioTelemetry::default();
+    field.set_canvas_size(960.0, 596.0);
+
+    // First gesture inside the plate.
+    field.pointer_down_local(480.0, 290.0);
+    field.pointer_move_local(650.0, 290.0);
+    field.pointer_up_local();
+    assert!(field.wake.front().is_some_and(|n| n.connected));
+
+    // Second press starts outside the plate and drags onto the plate before old wake expires.
+    field.pointer_down_local(60.0, 290.0);
+    field.pointer_move_local(400.0, 290.0);
+    field.pointer_move_local(430.0, 290.0);
+    assert!(field.wake[0].connected);
+    assert!(
+        !field.wake[1].connected,
+        "expected disconnected anchor at first plate entry after outside press"
+    );
+    field.pointer_up_local();
+
+    for _ in 0..120 {
+        field.step(1.0 / 60.0, silence, &config);
+    }
+    assert!(field.wake.is_empty());
+
+    // Holding pointer still for >0.25s before dragging should still preserve the anchor.
+    field.pointer_down_local(480.0, 290.0);
+    for _ in 0..20 {
+        field.step(1.0 / 60.0, silence, &config);
+    }
+    assert_eq!(field.wake.len(), 1);
+    field.pointer_move_local(500.0, 290.0);
+    assert_eq!(field.wake.len(), 2);
+    assert!(field.wake[0].connected);
+}
