@@ -12,13 +12,17 @@ use crate::app_state::{ActivePanel, KotoState};
 fn handle_canvas_drag(s: &mut KotoState, d: &mut Drag, tx: &mut Tx) {
     s.field.set_canvas_size(d.w, d.h);
     match d.phase {
-        Phase::Down | Phase::Move => {
+        Phase::Down => {
             s.dragging_canvas = true;
-            s.field.set_pointer_local(Some((d.x, d.y)), true);
+            s.field.pointer_down_local(d.x, d.y);
+        }
+        Phase::Move => {
+            s.dragging_canvas = true;
+            s.field.pointer_move_local(d.x, d.y);
         }
         Phase::Up => {
             s.dragging_canvas = false;
-            s.field.set_pointer_local(None, false);
+            s.field.pointer_up_local();
         }
     }
     s.sync_uniforms();
@@ -334,6 +338,12 @@ mod tests {
         rt.frame(0.0);
 
         assert!(rt.find("dock-cancel").is_none());
+        let (_, hint_cy) = rt.find("dock-hint").unwrap();
+        let hint_bottom_margin = 640.0 - (hint_cy + 8.0);
+        assert!(
+            hint_bottom_margin >= pill::PILL_HEIGHT + pill::PILL_EDGE_MARGIN + 3.5,
+            "expected dock to clear floating pill overlay, got margin {hint_bottom_margin}"
+        );
         let hint_text = rt
             .elements()
             .into_iter()

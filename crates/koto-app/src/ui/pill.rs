@@ -12,6 +12,7 @@ use crate::theme::{ThemeTokens, srgb_hex};
 
 pub const PILL_WIDTH: f32 = 232.0;
 pub const PILL_HEIGHT: f32 = 42.0;
+pub const PILL_EDGE_MARGIN: f32 = 8.0;
 pub const OVERLAY_WIDTH: f32 = PILL_WIDTH;
 pub const OVERLAY_HEIGHT: f32 = PILL_HEIGHT;
 
@@ -91,7 +92,7 @@ pub fn configured_overlay() -> ConfiguredOverlay<PillOverlayState> {
     let options = OverlayOptions {
         placement: Some(OverlayPlacement::Edge {
             edge: ScreenEdge::Bottom,
-            margin: 8.0,
+            margin: PILL_EDGE_MARGIN,
             align: Align::Center,
             inset: 0.0,
         }),
