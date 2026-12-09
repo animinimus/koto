@@ -1,5 +1,14 @@
 //! Platform helpers for foreground checks, anti-cheat detection, and cursor pasting.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static PASTE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` while an asynchronous paste shortcut delivery is still running.
+pub fn is_paste_in_flight() -> bool {
+    PASTE_IN_FLIGHT.load(Ordering::Acquire)
+}
+
 #[cfg(any(target_os = "windows", test))]
 const PROTECTED_PROCESS_NAMES: &[&str] = &[
     "vgk.exe",
@@ -84,6 +93,26 @@ pub fn clipboard_only_notice(protected_active: bool) -> &'static str {
     }
 }
 
+/// Completes clipboard delivery by pasting to external apps or recording a Clipboard-Only notice.
+pub fn finish_copied_delivery(
+    res: Result<(), impl std::fmt::Display>,
+    window_focused: bool,
+    status_notice: &mut Option<String>,
+) {
+    if let Err(err) = res {
+        *status_notice = Some(format!("Transcript not pasted: {err}"));
+        return;
+    }
+    let protected = has_active_protected_process();
+    let koto_active = window_focused || is_current_process_foreground();
+    if !protected && !koto_active {
+        *status_notice = None;
+        trigger_paste_shortcut();
+    } else {
+        *status_notice = Some(clipboard_only_notice(protected).to_string());
+    }
+}
+
 /// Returns `true` when Koto's own process owns the current OS foreground window.
 pub fn is_current_process_foreground() -> bool {
     #[cfg(target_os = "windows")]
@@ -163,23 +192,30 @@ pub fn trigger_paste_shortcut() {
 
     #[cfg(target_os = "macos")]
     {
-        if let Ok(mut child) = std::process::Command::new("osascript")
+        PASTE_IN_FLIGHT.store(true, Ordering::Release);
+        match std::process::Command::new("osascript")
             .args([
                 "-e",
                 r#"tell application "System Events" to keystroke "v" using command down"#,
             ])
             .spawn()
         {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                    PASTE_IN_FLIGHT.store(false, Ordering::Release);
+                });
+            }
+            Err(_) => {
+                PASTE_IN_FLIGHT.store(false, Ordering::Release);
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_protected_process_name;
+    use super::{finish_copied_delivery, is_protected_process_name};
 
     #[test]
     fn recognizes_protected_process_names_case_insensitively() {
@@ -190,5 +226,15 @@ mod tests {
         assert!(is_protected_process_name("EasyAntiCheat_EOS.exe"));
         assert!(!is_protected_process_name("notepad.exe"));
         assert!(!is_protected_process_name(""));
+    }
+
+    #[test]
+    fn finish_copied_delivery_surfaces_errors_and_foreground_notices() {
+        let mut notice = None;
+        finish_copied_delivery(Err("Superseded"), false, &mut notice);
+        assert_eq!(notice.as_deref(), Some("Transcript not pasted: Superseded"));
+
+        finish_copied_delivery(Ok::<(), &str>(()), true, &mut notice);
+        assert!(notice.is_some());
     }
 }

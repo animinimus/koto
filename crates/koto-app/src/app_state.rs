@@ -55,6 +55,7 @@ pub struct KotoState {
     pub last_envelope: f32,
     pub dragging_canvas: bool,
     pub space_ptt_held: bool,
+    pub window_focused: bool,
     pub dictation: DictationSession,
 }
 
@@ -87,6 +88,7 @@ impl KotoState {
             last_envelope: 0.0,
             dragging_canvas: false,
             space_ptt_held: false,
+            window_focused: false,
             dictation: DictationSession::default(),
         }
     }
@@ -203,19 +205,19 @@ impl KotoState {
 
     /// Checks whether a stopped dictation finished flushing and copies/pastes its final text.
     pub fn poll_dictation_finalize(&mut self, tx: &mut Tx) {
+        if self.dictation.copy_in_flight || crate::paste::is_paste_in_flight() {
+            return;
+        }
         match self.dictation.poll_finalize(&self.asr_snap) {
             FinalizeReady::Ready(entry) => {
+                self.dictation.copy_in_flight = true;
                 tx.copy_then(entry.text, |s: &mut KotoState, res, _| {
-                    if res.is_ok() {
-                        let protected = crate::paste::has_active_protected_process();
-                        if !protected && !crate::paste::is_current_process_foreground() {
-                            s.dictation.last_status_notice = None;
-                            crate::paste::trigger_paste_shortcut();
-                        } else {
-                            s.dictation.last_status_notice =
-                                Some(crate::paste::clipboard_only_notice(protected).to_string());
-                        }
-                    }
+                    s.dictation.copy_in_flight = false;
+                    crate::paste::finish_copied_delivery(
+                        res,
+                        s.window_focused,
+                        &mut s.dictation.last_status_notice,
+                    );
                 });
             }
             FinalizeReady::Delayed => {
@@ -479,6 +481,7 @@ impl KotoState {
     pub fn next_frame_delay_ms(&self) -> u64 {
         if self.shared.is_listening
             || self.dictation.has_pending()
+            || crate::paste::is_paste_in_flight()
             || self.last_envelope > 0.015
             || self.dragging_canvas
             || self.field.is_animating()
