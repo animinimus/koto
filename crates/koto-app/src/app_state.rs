@@ -209,6 +209,7 @@ impl KotoState {
                     if res.is_ok() {
                         let protected = crate::paste::has_active_protected_process();
                         if !protected && !crate::paste::is_current_process_foreground() {
+                            s.dictation.last_status_notice = None;
                             crate::paste::trigger_paste_shortcut();
                         } else {
                             s.dictation.last_status_notice =

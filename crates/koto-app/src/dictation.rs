@@ -153,6 +153,7 @@ impl DictationSession {
     /// Cancels the active dictation session without disturbing earlier finalizing sessions.
     pub fn cancel(&mut self) {
         self.active = None;
+        self.last_status_notice = None;
     }
 
     /// Moves the active dictation session onto the finalization queue and returns its ID.
@@ -209,6 +210,11 @@ impl DictationSession {
                 .as_secs();
             let text = done.chunks.join(" ");
             if text.is_empty() {
+                if self.pending.is_empty()
+                    && self.last_status_notice.as_deref() == Some("Still transcribing speech…")
+                {
+                    self.last_status_notice = None;
+                }
                 continue;
             }
 

@@ -53,6 +53,10 @@ fn on_key(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {
             s.close_panel();
             true
         }
+        Key::Escape if s.shared.is_listening => {
+            s.cancel_dictation();
+            true
+        }
         _ => false,
     }
 }
@@ -212,5 +216,32 @@ mod tests {
         rt.window_focus(false);
         rt.frame(1.0 / 60.0);
         assert!(!rt.state.shared.is_listening);
+    }
+
+    #[test]
+    fn escape_cancels_active_listening_without_queueing_finalize() {
+        let mut rt = Runtime::new(
+            KotoState::new(),
+            ui::view,
+            (960.0, 640.0),
+            Env::new(true, 1.0),
+        );
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.shared.is_listening);
+
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(2.0 / 60.0);
+        assert!(!rt.state.shared.is_listening);
+        assert!(!rt.state.dictation.has_pending());
     }
 }

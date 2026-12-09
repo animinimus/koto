@@ -117,8 +117,9 @@ pub fn trigger_paste_shortcut() {
     {
         use std::mem::size_of;
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_CONTROL,
-            VK_LMENU, VK_MENU, VK_RMENU, VK_V,
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+            SendInput, VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RMENU, VK_RSHIFT,
+            VK_RWIN, VK_SHIFT, VK_V,
         };
 
         let key_event = |vk: u16, up: bool| INPUT {
@@ -134,16 +135,21 @@ pub fn trigger_paste_shortcut() {
             },
         };
 
-        // Release Alt in case a Ctrl+Alt+Space push-to-talk chord just ended, then send Ctrl+V.
-        let inputs = [
-            key_event(VK_MENU, true),
-            key_event(VK_LMENU, true),
-            key_event(VK_RMENU, true),
-            key_event(VK_CONTROL, false),
-            key_event(VK_V, false),
-            key_event(VK_V, true),
-            key_event(VK_CONTROL, true),
-        ];
+        let mut inputs = Vec::with_capacity(12);
+        // SAFETY: Querying async key state requires no pointers and returns key-down bit 0x8000.
+        unsafe {
+            for &vk in &[
+                VK_MENU, VK_LMENU, VK_RMENU, VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN,
+            ] {
+                if (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 {
+                    inputs.push(key_event(vk, true));
+                }
+            }
+        }
+        inputs.push(key_event(VK_CONTROL, false));
+        inputs.push(key_event(VK_V, false));
+        inputs.push(key_event(VK_V, true));
+        inputs.push(key_event(VK_CONTROL, true));
 
         // SAFETY: `inputs` points to a contiguous initialized slice of `INPUT` structs.
         unsafe {

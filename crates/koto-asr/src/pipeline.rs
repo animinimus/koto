@@ -206,18 +206,16 @@ pub(crate) fn run_asr_worker(
                 }
                 WorkerCommand::FinishSession(seq) => {
                     let live_preview = shared.settings().live_preview;
-                    if was_listening {
-                        let sample_rate = audio.drain_raw_samples(&mut raw_scratch);
-                        if !raw_scratch.is_empty() {
-                            if resampler.input_rate() != sample_rate {
-                                let _ = resampler.set_input_rate(sample_rate);
-                            }
-                            pcm_16k.clear();
-                            if resampler.push_into(&raw_scratch, &mut pcm_16k).is_ok()
-                                && !pcm_16k.is_empty()
-                            {
-                                vad.push_samples(&pcm_16k, &mut vad_events);
-                            }
+                    let sample_rate = audio.drain_raw_samples(&mut raw_scratch);
+                    if !raw_scratch.is_empty() {
+                        if resampler.input_rate() != sample_rate {
+                            let _ = resampler.set_input_rate(sample_rate);
+                        }
+                        pcm_16k.clear();
+                        if resampler.push_into(&raw_scratch, &mut pcm_16k).is_ok()
+                            && !pcm_16k.is_empty()
+                        {
+                            vad.push_samples(&pcm_16k, &mut vad_events);
                         }
                     }
                     if vad.is_speaking() {

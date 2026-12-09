@@ -324,4 +324,38 @@ mod tests {
         rt.frame(10.0 / 60.0);
         assert!(!rt.state.shared.is_listening);
     }
+
+    #[test]
+    fn dock_shows_cancel_control_while_listening_and_displays_status_notice() {
+        let mut state = KotoState::new();
+        state.dictation.last_status_notice =
+            Some("Clipboard Only — protected game or anti-cheat active".to_string());
+        let mut rt = Runtime::new(state, view, (960.0, 640.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        assert!(rt.find("dock-cancel").is_none());
+        let hint_text = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("dock-hint"))
+            .and_then(|e| e.text);
+        assert_eq!(
+            hint_text.as_deref(),
+            Some("Clipboard Only — protected game or anti-cheat active")
+        );
+
+        let (mx, my) = rt.find("dock-mic").unwrap();
+        rt.pointer_down(mx, my);
+        rt.pointer_up(mx, my);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.shared.is_listening);
+        assert!(rt.find("dock-cancel").is_some());
+
+        let (cx, cy) = rt.find("dock-cancel").unwrap();
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(2.0 / 60.0);
+        assert!(!rt.state.shared.is_listening);
+        assert!(rt.find("dock-cancel").is_none());
+    }
 }

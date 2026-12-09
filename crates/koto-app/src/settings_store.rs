@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use koto_asr::koto_data_dir;
-use rune::Shortcut;
+use rune::{KeyPlatform, Shortcut};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_HOTKEY: &str = "ctrl+alt+space";
@@ -89,7 +89,15 @@ impl AppSettings {
 }
 
 fn format_hotkey_display(raw: &str) -> String {
-    let parts: Vec<String> = raw
+    format_hotkey_display_for(raw, KeyPlatform::current())
+}
+
+fn format_hotkey_display_for(raw: &str, platform: KeyPlatform) -> String {
+    let canonical = Shortcut::parse_on(raw.trim(), platform)
+        .map(|s| s.to_string())
+        .unwrap_or_else(|_| raw.trim().to_string());
+    let is_macos = platform == KeyPlatform::Mac;
+    let parts: Vec<String> = canonical
         .split('+')
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -97,7 +105,13 @@ fn format_hotkey_display(raw: &str) -> String {
             "ctrl" | "control" => "Ctrl".to_string(),
             "alt" | "option" => "Alt".to_string(),
             "shift" => "Shift".to_string(),
-            "meta" | "super" | "cmd" | "win" => "Cmd".to_string(),
+            "meta" | "super" | "cmd" | "win" => {
+                if is_macos {
+                    "Cmd".to_string()
+                } else {
+                    "Win".to_string()
+                }
+            }
             "space" => "Space".to_string(),
             other => {
                 let mut chars = other.chars();
@@ -152,5 +166,25 @@ mod tests {
             ..AppSettings::default()
         };
         assert_eq!(broken.validated_hotkey(), DEFAULT_HOTKEY);
+    }
+
+    #[test]
+    fn hotkey_display_formats_mod_and_super_per_platform() {
+        assert_eq!(
+            format_hotkey_display_for("mod+k", KeyPlatform::Windows),
+            "Ctrl + K"
+        );
+        assert_eq!(
+            format_hotkey_display_for("mod+k", KeyPlatform::Mac),
+            "Cmd + K"
+        );
+        assert_eq!(
+            format_hotkey_display_for("win+k", KeyPlatform::Windows),
+            "Win + K"
+        );
+        assert_eq!(
+            format_hotkey_display_for("win+k", KeyPlatform::Mac),
+            "Cmd + K"
+        );
     }
 }
