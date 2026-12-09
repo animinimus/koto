@@ -163,8 +163,11 @@ impl KotoState {
         }
         if listening {
             self.dictation.begin(&self.asr_snap);
-            self.dictation
-                .show_pill(self.theme, self.field.mini_wave_params());
+            self.dictation.show_pill(
+                self.theme,
+                self.field.mini_wave_params(),
+                self.scaled_telemetry_bands(),
+            );
         } else {
             self.dictation.request_finalize();
             self.dictation.hide_pill();
@@ -409,6 +412,17 @@ impl KotoState {
             || !self.asr_snap.interim_text.is_empty()
     }
 
+    fn scaled_telemetry_bands(&self) -> [f32; 4] {
+        let sens = self.shared.config.sensitivity;
+        let b = self.audio_snap.telemetry.bands;
+        [
+            (b[0] * sens).clamp(0.0, 1.0),
+            (b[1] * sens).clamp(0.0, 1.0),
+            (b[2] * sens).clamp(0.0, 1.0),
+            (b[3] * sens).clamp(0.0, 1.0),
+        ]
+    }
+
     /// Advances physics using live microphone telemetry and pushes updated shader uniforms.
     pub fn step_frame(&mut self, t: f64) {
         let dt = match self.last_poll_t {
@@ -438,7 +452,8 @@ impl KotoState {
 
         self.field.step(dt, telemetry, &self.shared.config);
         if self.shared.is_listening {
-            self.dictation.sync_pill_live(self.field.mini_wave_params());
+            self.dictation
+                .sync_pill_live(self.field.mini_wave_params(), self.scaled_telemetry_bands());
         }
         self.sync_uniforms();
     }

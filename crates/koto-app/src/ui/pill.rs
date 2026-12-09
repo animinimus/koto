@@ -12,11 +12,8 @@ use crate::theme::{ThemeTokens, srgb_hex};
 
 pub const PILL_WIDTH: f32 = 232.0;
 pub const PILL_HEIGHT: f32 = 42.0;
-pub const OVERLAY_PADDING_X: f32 = 16.0;
-pub const OVERLAY_PADDING_TOP: f32 = 14.0;
-pub const OVERLAY_PADDING_BOTTOM: f32 = 10.0;
-pub const OVERLAY_WIDTH: f32 = PILL_WIDTH + OVERLAY_PADDING_X * 2.0;
-pub const OVERLAY_HEIGHT: f32 = PILL_HEIGHT + OVERLAY_PADDING_TOP + OVERLAY_PADDING_BOTTOM;
+pub const OVERLAY_WIDTH: f32 = PILL_WIDTH;
+pub const OVERLAY_HEIGHT: f32 = PILL_HEIGHT;
 
 /// Callbacks dispatched back to `KotoState` when the user clicks the non-activating pill.
 #[derive(Clone)]
@@ -33,6 +30,7 @@ pub struct PillOverlayState {
     pub aggression: f32,
     pub centroid: f32,
     pub phase: f32,
+    pub bands: [f32; 4],
     pub pill_hovered: bool,
     pub cancel_hovered: bool,
     pub end_hovered: bool,
@@ -48,6 +46,7 @@ impl Default for PillOverlayState {
             aggression: 0.0,
             centroid: 0.25,
             phase: 0.0,
+            bands: [0.0; 4],
             pill_hovered: false,
             cancel_hovered: false,
             end_hovered: false,
@@ -92,7 +91,7 @@ pub fn configured_overlay() -> ConfiguredOverlay<PillOverlayState> {
     let options = OverlayOptions {
         placement: Some(OverlayPlacement::Edge {
             edge: ScreenEdge::Bottom,
-            margin: 0.0,
+            margin: 8.0,
             align: Align::Center,
             inset: 0.0,
         }),
@@ -157,7 +156,7 @@ fn sample_chladni_color(centroid: f32, t: &ThemeTokens) -> Color {
     mix_color(t.chladni_palette[i0], t.chladni_palette[i0 + 1], frac)
 }
 
-/// Renders an 8×8 Ordered Bayer dithered mini-waveform: flat when silent, voice-reactive on speech.
+/// Renders an 8×8 Ordered Bayer waveform: flat when silent, multi-band voice-reactive on speech.
 fn bayer_mini_wave(s: &PillOverlayState) -> El {
     let t = &s.theme;
     let w = 130.0_f32;
@@ -166,8 +165,16 @@ fn bayer_mini_wave(s: &PillOverlayState) -> El {
     let dot_size = 1.9_f32;
     let cols = (w / pitch).floor() as usize;
     let rows = (h / pitch).floor() as usize;
-    let active = ((s.energy - 0.05) / 0.95).clamp(0.0, 1.0);
-    let amp = active.powf(0.80) * 0.78;
+
+    let gate = |v: f32| ((v - 0.03) / 0.97).clamp(0.0, 1.0);
+    let b0 = gate(s.bands[0]).powf(0.72);
+    let b1 = gate(s.bands[1]).powf(0.68);
+    let b2 = gate(s.bands[2]).powf(0.68);
+    let b3 = gate(s.bands[3]).powf(0.72);
+    let active = gate(s.energy)
+        .powf(0.65)
+        .max(b0 * 0.45 + b1 * 0.70 + b2 * 0.70 + b3 * 0.45)
+        .clamp(0.0, 1.0);
     let aggr = s.aggression.clamp(0.0, 1.0) * active;
     let pattern_color = sample_chladni_color(s.centroid, t);
 
@@ -178,25 +185,44 @@ fn bayer_mini_wave(s: &PillOverlayState) -> El {
 
         for gx in 0..cols {
             let x_norm = ((gx as f32 + 0.5) / cols.max(1) as f32) * 2.0 - 1.0;
+            let abs_x = x_norm.abs();
             let env = (1.0 - x_norm.powi(4)).max(0.0);
-            // Standing harmonic wave so voice pulses cleanly up and down instead of scrolling sideways.
-            let harmonic = (x_norm * 5.2).sin() * (s.phase * 8.0).cos()
-                + 0.48 * (x_norm * 9.8).cos() * (s.phase * 12.5).sin();
-            let wave = harmonic * amp * env;
+
+            // Map spatial zones to vocal FFT bands + symmetric standing harmonic modulation.
+            let local_band = if abs_x < 0.25 {
+                b1 * 0.70 + b0 * 0.40
+            } else if abs_x < 0.55 {
+                b2 * 0.75 + b1 * 0.35
+            } else if abs_x < 0.80 {
+                b0 * 0.55 + b2 * 0.45
+            } else {
+                b3 * 0.85 + b2 * 0.25
+            };
+            let local_drive = (active * 0.45 + local_band * 0.80).clamp(0.0, 1.0) * env;
+
+            let m0 = (x_norm * 3.2).cos() * (s.phase * 7.0).sin() * b0;
+            let m1 = (x_norm * 6.8).sin() * (s.phase * 10.5).cos() * b1;
+            let m2 = (x_norm * 11.4).cos() * (s.phase * 14.0).sin() * b2;
+            let m3 = (x_norm * 16.5).sin() * (s.phase * 18.0).cos() * b3;
+            let wave = (m0 * 0.52 + m1 * 0.46 + m2 * 0.38 + m3 * 0.28) * env;
+
             let dist = (y_norm - wave).abs();
-            let sharpness = 14.0 - 10.2 * active;
+            let sharpness = 15.0 - 11.8 * local_drive;
             let band = (-dist * dist * sharpness).exp();
-            let lum = (band * (0.28 + 0.72 * env) * (0.36 + 0.64 * active)).clamp(0.0, 1.0);
+            let lum = (band * (0.28 + 0.72 * env) * (0.36 + 0.64 * local_drive)).clamp(0.0, 1.0);
 
             let threshold = (bayer_row[gx & 7] as f32 + 0.5) / 64.0;
             if lum <= threshold {
                 continue;
             }
 
-            let active_tint = mix_color(t.dither_highlight, pattern_color, 0.70);
-            let peak_tint = mix_color(active_tint, t.dither_yell, aggr * 0.65);
-            let mut dot_color =
-                mix_color(t.dither_cool, peak_tint, (active * 0.92).clamp(0.0, 1.0));
+            let active_tint = mix_color(t.dither_highlight, pattern_color, 0.72);
+            let peak_tint = mix_color(active_tint, t.dither_yell, aggr * 0.68);
+            let mut dot_color = mix_color(
+                t.dither_cool,
+                peak_tint,
+                (local_drive * 0.94).clamp(0.0, 1.0),
+            );
             dot_color.a = (0.42 + lum * 0.50).clamp(0.0, 0.92);
 
             let px_x = gx as f32 * pitch;
@@ -367,11 +393,6 @@ pub fn view(s: &PillOverlayState, _: &mut Cx<PillOverlayState>) -> El {
         .fill(pill_tint)
         .system_material_with(SystemMaterial::Popover, material_params)
         .border(1.0, t.border_strong)
-        .shadow(
-            8.0,
-            22.0,
-            Color::BLACK.alpha(if t.dark { 0.48 } else { 0.16 }),
-        )
         .on_hover_change(|s: &mut PillOverlayState, over, _| s.pill_hovered = over)
         .child(highlight)
         .child(inner);
@@ -380,11 +401,6 @@ pub fn view(s: &PillOverlayState, _: &mut Cx<PillOverlayState>) -> El {
         .key("pill-overlay-root")
         .w(OVERLAY_WIDTH)
         .h(OVERLAY_HEIGHT)
-        .pl(OVERLAY_PADDING_X)
-        .pr(OVERLAY_PADDING_X)
-        .pt(OVERLAY_PADDING_TOP)
-        .pb(OVERLAY_PADDING_BOTTOM)
-        .center()
         .child(pill)
 }
 

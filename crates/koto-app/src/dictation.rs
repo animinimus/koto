@@ -49,7 +49,7 @@ impl DictationSession {
         }
     }
 
-    pub fn show_pill(&self, theme: ThemeTokens, wave: (f32, f32, f32, f32)) {
+    pub fn show_pill(&self, theme: ThemeTokens, wave: (f32, f32, f32, f32), bands: [f32; 4]) {
         if let Some(pill) = &self.pill_overlay {
             let (energy, aggression, centroid, phase) = wave;
             pill.update(move |p, _| {
@@ -59,6 +59,7 @@ impl DictationSession {
                 p.aggression = aggression;
                 p.centroid = centroid;
                 p.phase = phase;
+                p.bands = bands;
                 p.reset_hover();
             });
             pill.fade_in(Duration::from_millis(110));
@@ -72,7 +73,7 @@ impl DictationSession {
         }
     }
 
-    pub fn sync_pill_live(&self, wave: (f32, f32, f32, f32)) {
+    pub fn sync_pill_live(&self, wave: (f32, f32, f32, f32), bands: [f32; 4]) {
         if let Some(pill) = &self.pill_overlay {
             let elapsed_secs = self.elapsed_secs();
             let (energy, aggression, centroid, phase) = wave;
@@ -82,6 +83,7 @@ impl DictationSession {
                 p.aggression = aggression;
                 p.centroid = centroid;
                 p.phase = phase;
+                p.bands = bands;
                 true
             });
         }
