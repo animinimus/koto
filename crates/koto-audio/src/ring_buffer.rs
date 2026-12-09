@@ -121,6 +121,15 @@ impl AudioFrameRing {
         }
     }
 
+    /// Drops any unread buffered audio without altering the configured sample rate.
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.read_pos = 0;
+            guard.write_pos = 0;
+            guard.len = 0;
+        }
+    }
+
     /// Non-blocking, allocation-free write for the `cpal` audio callback.
     /// Drops oldest samples if the consumer falls behind.
     pub fn try_push_from_callback(&self, samples: &[f32]) {

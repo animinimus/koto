@@ -1,4 +1,83 @@
-//! Platform helpers for checking foreground focus and pasting dictated text at the cursor.
+//! Platform helpers for foreground checks, anti-cheat detection, and cursor pasting.
+
+const PROTECTED_PROCESS_NAMES: &[&str] = &[
+    "vgk.exe",
+    "vgc.exe",
+    "riotclientservices.exe",
+    "valorant-win64-shipping.exe",
+    "easyanticheat.exe",
+    "easyanticheat_eos.exe",
+    "beservice.exe",
+    "bedaisy.exe",
+    "faceitclient.exe",
+    "faceitservice.exe",
+    "sguard64.exe",
+    "gameguard.des",
+];
+
+/// Returns `true` when `exe` matches a known anti-cheat or protected game executable.
+pub fn is_protected_process_name(exe: &str) -> bool {
+    let base = exe.rsplit(['\\', '/']).next().unwrap_or(exe).trim();
+    let lower = base.to_ascii_lowercase();
+    PROTECTED_PROCESS_NAMES.iter().any(|&name| lower == name)
+}
+
+/// Returns `true` when any protected game or anti-cheat process is currently running.
+pub fn has_active_protected_process() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::mem::{size_of, zeroed};
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+
+        // SAFETY: Snapshot handle is checked against INVALID_HANDLE_VALUE and always closed.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+                return false;
+            }
+            let mut entry: PROCESSENTRY32W = zeroed();
+            entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+            let mut found = false;
+            if Process32FirstW(snap, &mut entry) != 0 {
+                loop {
+                    let end = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let exe = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                    if is_protected_process_name(&exe) {
+                        found = true;
+                        break;
+                    }
+                    if Process32NextW(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+            found
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Status notice shown when Koto copies dictation cleanly without synthetic paste.
+pub fn clipboard_only_notice(protected_active: bool) -> &'static str {
+    if protected_active {
+        "Clipboard Only — protected game or anti-cheat active"
+    } else {
+        "Copied dictation to clipboard"
+    }
+}
 
 /// Returns `true` when Koto's own process owns the current OS foreground window.
 pub fn is_current_process_foreground() -> bool {
@@ -73,11 +152,32 @@ pub fn trigger_paste_shortcut() {
 
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("osascript")
+        if let Ok(mut child) = std::process::Command::new("osascript")
             .args([
                 "-e",
                 r#"tell application "System Events" to keystroke "v" using command down"#,
             ])
-            .spawn();
+            .spawn()
+        {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_protected_process_name;
+
+    #[test]
+    fn recognizes_protected_process_names_case_insensitively() {
+        assert!(is_protected_process_name("VGC.EXE"));
+        assert!(is_protected_process_name(
+            r"C:\Program Files\Riot Vanguard\vgk.exe"
+        ));
+        assert!(is_protected_process_name("EasyAntiCheat_EOS.exe"));
+        assert!(!is_protected_process_name("notepad.exe"));
+        assert!(!is_protected_process_name(""));
     }
 }

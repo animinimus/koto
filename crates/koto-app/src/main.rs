@@ -17,7 +17,7 @@ use rune::{
 };
 
 use crate::app_state::{ActivePanel, KotoState, SettingsTab};
-use crate::settings_store::DictationMode;
+use crate::settings_store::{AppSettings, DictationMode};
 
 const FIELD_WAKE: WakeKey = WakeKey::new(1);
 
@@ -116,13 +116,15 @@ fn main() {
         ..AppSpec::new("Koto", (960.0, 640.0), KotoState::new, ui::view)
     };
 
+    let initial_hotkey = AppSettings::load().validated_hotkey();
+
     let mut app = App::new(spec)
         .titlebar(titlebar)
         .srgb_blend(true)
         .prewarm_effects(true)
         .on_key_up_capture(on_key_up_capture)
         .on_focus(on_window_focus)
-        .global_shortcut_hold("ctrl+alt+space", on_global_dictation_shortcut);
+        .global_shortcut_hold(&initial_hotkey, on_global_dictation_shortcut);
 
     let app_handle = app.handle();
     let end_handle = app_handle.clone();

@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -11,6 +12,7 @@ use crate::pipeline::run_asr_worker;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UtteranceRecord {
     pub id: u64,
+    pub session_id: u64,
     pub text: String,
     pub model_label: String,
     pub duration_ms: u64,
@@ -38,6 +40,8 @@ pub struct TranscriptSnapshot {
     pub vad_probability: f32,
     pub engine_state: EngineLoadState,
     pub vad_ready: bool,
+    /// Monotonically increasing sequence number acknowledged after each session flush completes.
+    pub flush_ack_seq: u64,
 }
 
 impl Default for TranscriptSnapshot {
@@ -49,6 +53,7 @@ impl Default for TranscriptSnapshot {
             vad_probability: 0.0,
             engine_state: EngineLoadState::NoModelDownloaded,
             vad_ready: false,
+            flush_ack_seq: 0,
         }
     }
 }
@@ -56,6 +61,8 @@ impl Default for TranscriptSnapshot {
 pub(crate) enum WorkerCommand {
     ReloadEngine,
     ReloadVad,
+    BeginSession(u64),
+    FinishSession(u64),
     ClearTranscript,
     Shutdown,
 }
@@ -141,6 +148,7 @@ struct AsrControllerInner {
     shared: Arc<SharedAsr>,
     downloader: DownloadManager,
     cmd_tx: Sender<WorkerCommand>,
+    next_flush_seq: AtomicU64,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -163,6 +171,7 @@ impl AsrController {
                 shared,
                 downloader,
                 cmd_tx,
+                next_flush_seq: AtomicU64::new(0),
                 worker: Mutex::new(Some(worker)),
             }),
         }
@@ -251,6 +260,21 @@ impl AsrController {
         }
         self.inner.shared.notify();
         Ok(())
+    }
+
+    /// Allocates a new monotonic dictation session ID and notifies the worker.
+    pub fn begin_session(&self) -> u64 {
+        let seq = self.inner.next_flush_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.inner.cmd_tx.send(WorkerCommand::BeginSession(seq));
+        seq
+    }
+
+    /// Requests the worker to flush any pending speech and acknowledge the given session ID.
+    pub fn finish_session(&self, session_id: u64) {
+        let _ = self
+            .inner
+            .cmd_tx
+            .send(WorkerCommand::FinishSession(session_id));
     }
 
     pub fn clear_transcript(&self) {

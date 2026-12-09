@@ -162,14 +162,20 @@ impl KotoState {
             audio.set_listening(listening);
         }
         if listening {
-            self.dictation.begin(&self.asr_snap);
+            let sid = self.asr.as_ref().map_or(0, |a| a.begin_session());
+            self.dictation
+                .begin(sid, self.asr.is_some(), &self.asr_snap);
             self.dictation.show_pill(
                 self.theme,
                 self.field.mini_wave_params(),
                 self.scaled_telemetry_bands(),
             );
         } else {
-            self.dictation.request_finalize();
+            if let Some(sid) = self.dictation.request_finalize(&self.asr_snap)
+                && let Some(asr) = &self.asr
+            {
+                asr.finish_session(sid);
+            }
             self.dictation.hide_pill();
         }
         if let Some(chimes) = &self.chimes {
@@ -186,6 +192,9 @@ impl KotoState {
     /// Cancels active dictation without copying or pasting any partial speech.
     pub fn cancel_dictation(&mut self) {
         self.dictation.cancel();
+        if let Some(audio) = &self.audio {
+            audio.cancel_and_discard();
+        }
         if let Some(asr) = &self.asr {
             asr.clear_transcript();
         }
@@ -194,18 +203,25 @@ impl KotoState {
 
     /// Checks whether a stopped dictation finished flushing and copies/pastes its final text.
     pub fn poll_dictation_finalize(&mut self, tx: &mut Tx) {
-        if let FinalizeReady::Ready(entry) = self.dictation.poll_finalize(&self.asr_snap) {
-            let should_paste = !crate::paste::is_current_process_foreground();
-            tx.copy_then(entry.text, move |s: &mut KotoState, res, _| {
-                if res.is_ok() {
-                    if should_paste {
-                        crate::paste::trigger_paste_shortcut();
-                    } else {
-                        s.dictation.last_status_notice =
-                            Some("Copied dictation to clipboard".to_string());
+        match self.dictation.poll_finalize(&self.asr_snap) {
+            FinalizeReady::Ready(entry) => {
+                let protected = crate::paste::has_active_protected_process();
+                let should_paste = !protected && !crate::paste::is_current_process_foreground();
+                let notice = crate::paste::clipboard_only_notice(protected);
+                tx.copy_then(entry.text, move |s: &mut KotoState, res, _| {
+                    if res.is_ok() {
+                        if should_paste {
+                            crate::paste::trigger_paste_shortcut();
+                        } else {
+                            s.dictation.last_status_notice = Some(notice.to_string());
+                        }
                     }
-                }
-            });
+                });
+            }
+            FinalizeReady::Delayed => {
+                self.dictation.last_status_notice = Some("Still transcribing speech…".to_string());
+            }
+            FinalizeReady::Wait | FinalizeReady::Empty => {}
         }
     }
 
@@ -443,6 +459,7 @@ impl KotoState {
 
         if let Some(asr) = &self.asr {
             self.asr_snap = asr.transcript_snapshot();
+            self.dictation.observe(&self.asr_snap);
             self.asr_download = asr.download_status();
             self.asr_settings = asr.settings();
         }
@@ -461,7 +478,7 @@ impl KotoState {
     /// Frame cadence matching `koto-gpui`: ~60 FPS when active/loading/downloading, ~16 FPS calm idle breathing.
     pub fn next_frame_delay_ms(&self) -> u64 {
         if self.shared.is_listening
-            || self.dictation.pending_finalize
+            || self.dictation.has_pending()
             || self.last_envelope > 0.015
             || self.dragging_canvas
             || self.field.is_animating()

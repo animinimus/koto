@@ -28,6 +28,7 @@ fn handle_canvas_drag(s: &mut KotoState, d: &mut Drag, tx: &mut Tx) {
 /// Root view for Koto's main window: frameless titlebar, Chladni Bayer field, bottom dock, and floating panels.
 pub fn view(s: &KotoState, cx: &mut Cx<KotoState>) -> El {
     cx.press_cursor(Cursor::Pointer);
+    cx.web_focus();
     let t = &s.theme;
     let win_size = cx.window_size();
 
@@ -293,5 +294,34 @@ mod tests {
         assert!(rt.find("history-list").is_some());
         assert!(rt.find("history-entry-0").is_some());
         assert!(rt.find("history-copy-0").is_some());
+
+        // Focusing a button inside the modal (via Tab) should let Space activate it rather than
+        // toggling dictation listening.
+        let mut copy_focused = false;
+        for step in 0..8 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::default(),
+            });
+            rt.frame((step + 1) as f64 / 60.0);
+            if rt
+                .elements()
+                .into_iter()
+                .find(|e| e.focused)
+                .and_then(|e| e.key)
+                .as_deref()
+                == Some("history-copy-0")
+            {
+                copy_focused = true;
+                break;
+            }
+        }
+        assert!(copy_focused, "history-copy-0 must be reachable via Tab");
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(10.0 / 60.0);
+        assert!(!rt.state.shared.is_listening);
     }
 }

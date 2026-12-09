@@ -2,7 +2,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use koto_asr::koto_data_dir;
+use rune::Shortcut;
 use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_HOTKEY: &str = "ctrl+alt+space";
 
 /// Dictation trigger behavior for the global shortcut and Space key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -31,15 +34,26 @@ impl Default for AppSettings {
             start_chime: true,
             stop_chime: true,
             dictation_mode: DictationMode::Toggle,
-            hotkey: "ctrl+alt+space".to_string(),
+            hotkey: DEFAULT_HOTKEY.to_string(),
         }
     }
 }
 
 impl AppSettings {
+    /// Returns a validated Rune accelerator string, falling back to [`DEFAULT_HOTKEY`].
+    pub fn validated_hotkey(&self) -> String {
+        let trimmed = self.hotkey.trim();
+        if !trimmed.is_empty() && trimmed.parse::<Shortcut>().is_ok() {
+            trimmed.to_string()
+        } else {
+            DEFAULT_HOTKEY.to_string()
+        }
+    }
+
     /// Human-readable shortcut label shown in Settings and dock hints.
     pub fn hotkey_display(&self) -> String {
-        format_hotkey_display(&self.hotkey)
+        let valid = self.validated_hotkey();
+        format_hotkey_display(&valid)
     }
 
     /// Concise idle status prompt matching the active shortcut and dictation mode.
@@ -58,7 +72,9 @@ impl AppSettings {
         let Ok(raw) = fs::read_to_string(Self::file_path()) else {
             return Self::default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        let mut loaded: Self = serde_json::from_str(&raw).unwrap_or_default();
+        loaded.hotkey = loaded.validated_hotkey();
+        loaded
     }
 
     pub fn save(&self) {
@@ -121,5 +137,20 @@ mod tests {
         assert_eq!(parsed, cfg);
         assert_eq!(parsed.hotkey_display(), "Ctrl + Alt + Space");
         assert_eq!(parsed.hotkey_hint(), "Hold Ctrl + Alt + Space to talk");
+    }
+
+    #[test]
+    fn validated_hotkey_keeps_valid_and_falls_back_on_invalid() {
+        let custom = AppSettings {
+            hotkey: " ctrl+shift+k ".to_string(),
+            ..AppSettings::default()
+        };
+        assert_eq!(custom.validated_hotkey(), "ctrl+shift+k");
+
+        let broken = AppSettings {
+            hotkey: "not+a+shortcut+key".to_string(),
+            ..AppSettings::default()
+        };
+        assert_eq!(broken.validated_hotkey(), DEFAULT_HOTKEY);
     }
 }
