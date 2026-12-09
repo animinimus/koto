@@ -1,11 +1,14 @@
 mod app_state;
 mod assets;
 mod chimes;
+mod dictation;
 mod dither;
+mod paste;
 mod settings_store;
 mod theme;
 mod ui;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use rune::{
@@ -21,14 +24,14 @@ const FIELD_WAKE: WakeKey = WakeKey::new(1);
 fn setup(s: &mut KotoState, waker: Waker) {
     if !rune::is_headless() {
         s.init_preferences();
-        let start_listening = s.app_settings.dictation_mode == DictationMode::Toggle;
-        s.start_audio(start_listening);
+        s.start_audio(false);
         s.start_asr(waker);
     }
 }
 
 fn poll(s: &mut KotoState, t: f64, tx: &mut Tx) -> bool {
     s.step_frame(t);
+    s.poll_dictation_finalize(tx);
     tx.wake_after_key(FIELD_WAKE, Duration::from_millis(s.next_frame_delay_ms()));
     true
 }
@@ -113,14 +116,35 @@ fn main() {
         ..AppSpec::new("Koto", (960.0, 640.0), KotoState::new, ui::view)
     };
 
-    App::new(spec)
+    let mut app = App::new(spec)
         .titlebar(titlebar)
         .srgb_blend(true)
         .prewarm_effects(true)
         .on_key_up_capture(on_key_up_capture)
         .on_focus(on_window_focus)
-        .global_shortcut_hold("ctrl+alt+space", on_global_dictation_shortcut)
-        .run();
+        .global_shortcut_hold("ctrl+alt+space", on_global_dictation_shortcut);
+
+    let app_handle = app.handle();
+    let end_handle = app_handle.clone();
+    let cancel_handle = app_handle;
+    let pill_overlay = app.overlay(
+        ui::pill::configured_overlay(),
+        ui::pill::PillOverlayState::with_actions(ui::pill::PillActions {
+            on_end: Arc::new(move || {
+                end_handle.update(|s, _| s.set_listening(false));
+            }),
+            on_cancel: Arc::new(move || {
+                cancel_handle.update(|s, _| s.cancel_dictation());
+            }),
+        }),
+    );
+
+    app.init(move || {
+        let mut state = KotoState::new();
+        state.attach_pill_overlay(pill_overlay);
+        state
+    })
+    .run();
 }
 
 #[cfg(test)]

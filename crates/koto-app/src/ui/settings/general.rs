@@ -87,7 +87,7 @@ pub fn render(s: &KotoState) -> El {
                     .font(TextStyle::new(13.5, 500.0))
                     .color(t.text_primary),
             )
-            .child(status_pill("Ctrl + Alt + Space", t.text_dim, t)),
+            .child(status_pill(s.app_settings.hotkey_display(), t.text_dim, t)),
     );
 
     let theme_card = surface_card(

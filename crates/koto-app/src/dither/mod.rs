@@ -6,7 +6,6 @@ use std::time::Instant;
 pub use koto_audio::AudioTelemetry;
 
 /// Canonical 8×8 Ordered Bayer threshold matrix (`0..63`).
-#[cfg_attr(not(test), allow(dead_code))]
 pub const BAYER_8X8: [[u8; 8]; 8] = [
     [0, 32, 8, 40, 2, 34, 10, 42],
     [48, 16, 56, 24, 50, 18, 58, 26],
@@ -93,6 +92,13 @@ pub struct AcousticFieldState {
     pub(super) parting: f32,
     pub(super) parting_vel: f32,
     pub(super) last_canvas_size: Option<(f32, f32)>,
+}
+
+impl AcousticFieldState {
+    /// Returns smoothed acoustic telemetry `(energy, aggression, centroid, time)` for mini-waves.
+    pub fn mini_wave_params(&self) -> (f32, f32, f32, f32) {
+        (self.energy, self.aggression, self.centroid, self.time)
+    }
 }
 
 impl Default for AcousticFieldState {

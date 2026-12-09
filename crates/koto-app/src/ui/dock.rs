@@ -44,11 +44,11 @@ pub fn render(s: &KotoState) -> El {
     let mic_icon = if mic_active { &MIC_01 } else { &MIC_OFF_01 };
 
     let hint_text = if s.shared.mic_unavailable {
-        "No microphone detected"
+        "No microphone detected".to_string()
     } else if !s.shared.is_listening {
-        "Space to listen"
+        s.app_settings.hotkey_hint()
     } else {
-        ""
+        String::new()
     };
 
     let top_highlight = el()

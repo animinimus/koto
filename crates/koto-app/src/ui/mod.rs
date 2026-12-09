@@ -1,6 +1,7 @@
 pub mod dock;
 pub mod floating_panel;
 pub mod history;
+pub mod pill;
 pub mod settings;
 pub mod titlebar;
 
@@ -271,5 +272,26 @@ mod tests {
             custom_y_after < custom_y_before,
             "expected Transcription scroll to move custom-local-card upward: before={custom_y_before}, after={custom_y_after}"
         );
+    }
+
+    #[test]
+    fn history_panel_shows_recorded_dictations() {
+        let mut state = KotoState::new();
+        state.active_panel = ActivePanel::History;
+        state
+            .dictation
+            .recent_entries
+            .push(crate::dictation::DictationEntry {
+                text: "Dictated sentence from pill session.".to_string(),
+                duration_secs: 14,
+                model_label: "Parakeet Ultra".to_string(),
+            });
+
+        let mut rt = Runtime::new(state, view, (960.0, 640.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        assert!(rt.find("history-list").is_some());
+        assert!(rt.find("history-entry-0").is_some());
+        assert!(rt.find("history-copy-0").is_some());
     }
 }

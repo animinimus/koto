@@ -3,13 +3,15 @@ use koto_asr::{
     TranscriptSnapshot,
 };
 use koto_audio::{AudioEngine, AudioSnapshot, InputDeviceInfo, MicStatus};
-use rune::Waker;
+use rune::{OverlayHandle, Tx, Waker};
 
 use crate::chimes::ChimeBank;
+use crate::dictation::{DictationSession, FinalizeReady};
 use crate::dither::shader::FieldShaderUniforms;
 use crate::dither::{AcousticFieldState, AudioTelemetry, DitherConfig, SharedVisualState};
 use crate::settings_store::{AppSettings, DictationMode};
 use crate::theme::ThemeTokens;
+use crate::ui::pill::PillOverlayState;
 
 /// Active floating modal panel inside Koto's main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +55,7 @@ pub struct KotoState {
     pub last_envelope: f32,
     pub dragging_canvas: bool,
     pub space_ptt_held: bool,
+    pub dictation: DictationSession,
 }
 
 impl KotoState {
@@ -84,7 +87,12 @@ impl KotoState {
             last_envelope: 0.0,
             dragging_canvas: false,
             space_ptt_held: false,
+            dictation: DictationSession::default(),
         }
+    }
+
+    pub fn attach_pill_overlay(&mut self, handle: OverlayHandle<PillOverlayState>) {
+        self.dictation.attach_pill(handle);
     }
 
     /// Loads saved app preferences and initializes chime audio playback (windowed launch).
@@ -99,6 +107,7 @@ impl KotoState {
         if self.chimes.is_none() {
             self.chimes = Some(ChimeBank::open());
         }
+        self.dictation.sync_pill_theme(self.theme);
         self.sync_uniforms();
     }
 
@@ -140,7 +149,7 @@ impl KotoState {
         self.uniforms.push(&packed);
     }
 
-    /// Sets listening state, updating audio capture, visual pulse, and start/stop chimes.
+    /// Sets listening state, updating audio capture, visual pulse, pill overlay, and chimes.
     pub fn set_listening(&mut self, listening: bool) {
         if !listening {
             self.space_ptt_held = false;
@@ -152,6 +161,14 @@ impl KotoState {
         if let Some(audio) = &self.audio {
             audio.set_listening(listening);
         }
+        if listening {
+            self.dictation.begin(&self.asr_snap);
+            self.dictation
+                .show_pill(self.theme, self.field.mini_wave_params());
+        } else {
+            self.dictation.request_finalize();
+            self.dictation.hide_pill();
+        }
         if let Some(chimes) = &self.chimes {
             if listening && self.app_settings.start_chime {
                 chimes.play_start();
@@ -161,6 +178,32 @@ impl KotoState {
         }
         self.field.trigger_pulse(0.70);
         self.sync_uniforms();
+    }
+
+    /// Cancels active dictation without copying or pasting any partial speech.
+    pub fn cancel_dictation(&mut self) {
+        self.dictation.cancel();
+        if let Some(asr) = &self.asr {
+            asr.clear_transcript();
+        }
+        self.set_listening(false);
+    }
+
+    /// Checks whether a stopped dictation finished flushing and copies/pastes its final text.
+    pub fn poll_dictation_finalize(&mut self, tx: &mut Tx) {
+        if let FinalizeReady::Ready(entry) = self.dictation.poll_finalize(&self.asr_snap) {
+            let should_paste = !crate::paste::is_current_process_foreground();
+            tx.copy_then(entry.text, move |s: &mut KotoState, res, _| {
+                if res.is_ok() {
+                    if should_paste {
+                        crate::paste::trigger_paste_shortcut();
+                    } else {
+                        s.dictation.last_status_notice =
+                            Some("Copied dictation to clipboard".to_string());
+                    }
+                }
+            });
+        }
     }
 
     pub fn toggle_listening(&mut self) {
@@ -287,6 +330,7 @@ impl KotoState {
         } else {
             ThemeTokens::light()
         };
+        self.dictation.sync_pill_theme(self.theme);
         self.sync_uniforms();
         self.save_app_settings();
     }
@@ -393,12 +437,17 @@ impl KotoState {
         self.last_envelope = telemetry.envelope;
 
         self.field.step(dt, telemetry, &self.shared.config);
+        if self.shared.is_listening {
+            self.dictation.sync_pill_live(self.field.mini_wave_params());
+        }
         self.sync_uniforms();
     }
 
     /// Frame cadence matching `koto-gpui`: ~60 FPS when active/loading/downloading, ~16 FPS calm idle breathing.
     pub fn next_frame_delay_ms(&self) -> u64 {
-        if self.last_envelope > 0.015
+        if self.shared.is_listening
+            || self.dictation.pending_finalize
+            || self.last_envelope > 0.015
             || self.dragging_canvas
             || self.field.is_animating()
             || self.is_asr_busy()

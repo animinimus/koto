@@ -21,6 +21,7 @@ pub struct AppSettings {
     pub start_chime: bool,
     pub stop_chime: bool,
     pub dictation_mode: DictationMode,
+    pub hotkey: String,
 }
 
 impl Default for AppSettings {
@@ -30,11 +31,25 @@ impl Default for AppSettings {
             start_chime: true,
             stop_chime: true,
             dictation_mode: DictationMode::Toggle,
+            hotkey: "ctrl+alt+space".to_string(),
         }
     }
 }
 
 impl AppSettings {
+    /// Human-readable shortcut label shown in Settings and dock hints.
+    pub fn hotkey_display(&self) -> String {
+        format_hotkey_display(&self.hotkey)
+    }
+
+    /// Concise idle status prompt matching the active shortcut and dictation mode.
+    pub fn hotkey_hint(&self) -> String {
+        let key = self.hotkey_display();
+        match self.dictation_mode {
+            DictationMode::Toggle => format!("{key} to listen"),
+            DictationMode::PushToTalk => format!("Hold {key} to talk"),
+        }
+    }
     pub fn file_path() -> PathBuf {
         koto_data_dir().join("app_settings.json")
     }
@@ -57,6 +72,37 @@ impl AppSettings {
     }
 }
 
+fn format_hotkey_display(raw: &str) -> String {
+    let parts: Vec<String> = raw
+        .split('+')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|part| match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => "Ctrl".to_string(),
+            "alt" | "option" => "Alt".to_string(),
+            "shift" => "Shift".to_string(),
+            "meta" | "super" | "cmd" | "win" => "Cmd".to_string(),
+            "space" => "Space".to_string(),
+            other => {
+                let mut chars = other.chars();
+                match chars.next() {
+                    Some(first) => {
+                        let mut out = first.to_uppercase().to_string();
+                        out.push_str(chars.as_str());
+                        out
+                    }
+                    None => String::new(),
+                }
+            }
+        })
+        .collect();
+    if parts.is_empty() {
+        "Ctrl + Alt + Space".to_string()
+    } else {
+        parts.join(" + ")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,9 +114,12 @@ mod tests {
             start_chime: false,
             stop_chime: true,
             dictation_mode: DictationMode::PushToTalk,
+            hotkey: "ctrl+alt+space".to_string(),
         };
         let raw = serde_json::to_string(&cfg).unwrap();
         let parsed: AppSettings = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed, cfg);
+        assert_eq!(parsed.hotkey_display(), "Ctrl + Alt + Space");
+        assert_eq!(parsed.hotkey_hint(), "Hold Ctrl + Alt + Space to talk");
     }
 }
