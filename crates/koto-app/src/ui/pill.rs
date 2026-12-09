@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use rune::{
-    Align, Color, ConfiguredOverlay, Cx, DisplayTarget, El, KeyPolicy, OverlayInput, OverlayLevel,
-    OverlayOptions, OverlayPlacement, OverlaySpec, ScreenEdge, TextStyle, col, el, icon, row, text,
+    Align, Color, ConfiguredOverlay, Cx, DisplayTarget, El, KeyPolicy, MaterialParams,
+    OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, ScreenEdge,
+    SystemMaterial, TextStyle, col, el, icon, row, text,
 };
 
 use crate::assets::CANCEL_01;
@@ -146,17 +147,18 @@ fn sample_chladni_color(centroid: f32, t: &ThemeTokens) -> Color {
     mix_color(t.chladni_palette[i0], t.chladni_palette[i0 + 1], frac)
 }
 
-/// Renders an 8×8 Ordered Bayer dithered mini-waveform matching Koto's Chladni aesthetic.
+/// Renders an 8×8 Ordered Bayer dithered mini-waveform: flat when silent, voice-reactive on speech.
 fn bayer_mini_wave(s: &PillOverlayState) -> El {
     let t = &s.theme;
-    let w = 132.0_f32;
+    let w = 130.0_f32;
     let h = 24.0_f32;
     let pitch = 2.5_f32;
     let dot_size = 1.9_f32;
     let cols = (w / pitch).floor() as usize;
     let rows = (h / pitch).floor() as usize;
-    let e = s.energy.clamp(0.08, 1.0);
-    let aggr = s.aggression.clamp(0.0, 1.0);
+    let active = ((s.energy - 0.05) / 0.95).clamp(0.0, 1.0);
+    let amp = active.powf(0.80) * 0.78;
+    let aggr = s.aggression.clamp(0.0, 1.0) * active;
     let pattern_color = sample_chladni_color(s.centroid, t);
 
     let mut container = el().key("pill-bayer-wave").w(w).h(h);
@@ -166,13 +168,15 @@ fn bayer_mini_wave(s: &PillOverlayState) -> El {
 
         for gx in 0..cols {
             let x_norm = ((gx as f32 + 0.5) / cols.max(1) as f32) * 2.0 - 1.0;
-            let env = (1.0 - x_norm * x_norm * 0.56).max(0.0);
-            let wave = ((x_norm * 5.4 - s.phase * 4.4).sin()
-                + 0.52 * (x_norm * 10.2 + s.phase * 3.1).cos())
-                * (0.14 + 0.64 * e);
+            let env = (1.0 - x_norm.powi(4)).max(0.0);
+            // Standing harmonic wave so voice pulses cleanly up and down instead of scrolling sideways.
+            let harmonic = (x_norm * 5.2).sin() * (s.phase * 8.0).cos()
+                + 0.48 * (x_norm * 9.8).cos() * (s.phase * 12.5).sin();
+            let wave = harmonic * amp * env;
             let dist = (y_norm - wave).abs();
-            let band = (-dist * dist * (4.2 - 1.9 * e)).exp();
-            let lum = (band * env * (0.38 + 0.66 * e)).clamp(0.0, 1.0);
+            let sharpness = 14.0 - 10.2 * active;
+            let band = (-dist * dist * sharpness).exp();
+            let lum = (band * (0.28 + 0.72 * env) * (0.36 + 0.64 * active)).clamp(0.0, 1.0);
 
             let threshold = (bayer_row[gx & 7] as f32 + 0.5) / 64.0;
             if lum <= threshold {
@@ -181,8 +185,9 @@ fn bayer_mini_wave(s: &PillOverlayState) -> El {
 
             let active_tint = mix_color(t.dither_highlight, pattern_color, 0.70);
             let peak_tint = mix_color(active_tint, t.dither_yell, aggr * 0.65);
-            let mut dot_color = mix_color(t.dither_cool, peak_tint, (e * 0.92).clamp(0.0, 1.0));
-            dot_color.a = (0.40 + lum * 0.52).clamp(0.0, 0.92);
+            let mut dot_color =
+                mix_color(t.dither_cool, peak_tint, (active * 0.92).clamp(0.0, 1.0));
+            dot_color.a = (0.42 + lum * 0.50).clamp(0.0, 0.92);
 
             let px_x = gx as f32 * pitch;
             let px_y = gy as f32 * pitch;
@@ -198,15 +203,33 @@ fn bayer_mini_wave(s: &PillOverlayState) -> El {
     container
 }
 
+fn tabular_timer(timer_str: String, color: Color) -> El {
+    el().w(36.0).center_y().child(
+        text(timer_str)
+            .key("pill-timer")
+            .font(TextStyle {
+                features: "'tnum' 1",
+                ..TextStyle::new(12.5, 500.0)
+            })
+            .color(color),
+    )
+}
+
 pub fn view(s: &PillOverlayState, _: &mut Cx<PillOverlayState>) -> El {
     let t = &s.theme;
     let timer_str = format_duration(s.elapsed_secs);
 
-    let pill_fill = if t.dark {
-        srgb_hex(0x131418, 0.92)
+    let tint_rgb = if t.dark {
+        srgb_hex(0x121318, 1.0)
     } else {
-        srgb_hex(0xF8F8FA, 0.95)
+        srgb_hex(0xFAFAFC, 1.0)
     };
+    let pill_tint = tint_rgb.alpha(if t.dark { 0.34 } else { 0.42 });
+    let material_params = MaterialParams::new()
+        .tint(tint_rgb)
+        .tint_opacity(if t.dark { 0.45 } else { 0.54 })
+        .luminosity_opacity(if t.dark { 0.62 } else { 0.72 })
+        .saturation(1.4);
 
     let highlight = el()
         .pin(Some(18.0), Some(0.0), Some(18.0), None)
@@ -225,19 +248,14 @@ pub fn view(s: &PillOverlayState, _: &mut Cx<PillOverlayState>) -> El {
             .center_y()
             .gap(10.0)
             .child(
-                row().center_y().gap(7.0).child(recording_dot(t)).child(
-                    text(timer_str)
-                        .key("pill-timer")
-                        .font(TextStyle::new(12.5, 500.0))
-                        .color(t.text_primary),
-                ),
-            )
-            .child(
-                el().grow(1.0)
-                    .min_w(0.0)
+                row()
+                    .w(57.0)
                     .center_y()
-                    .child(bayer_mini_wave(s)),
+                    .gap(7.0)
+                    .child(recording_dot(t))
+                    .child(tabular_timer(timer_str, t.text_primary)),
             )
+            .child(bayer_mini_wave(s))
     } else {
         let cancel_bg = if s.cancel_hovered {
             if t.dark {
@@ -328,12 +346,7 @@ pub fn view(s: &PillOverlayState, _: &mut Cx<PillOverlayState>) -> El {
             .center_y()
             .gap(8.0)
             .child(cancel_circle)
-            .child(
-                text(timer_str)
-                    .key("pill-timer")
-                    .font(TextStyle::new(12.0, 500.0))
-                    .color(t.text_primary),
-            )
+            .child(tabular_timer(timer_str, t.text_primary))
             .child(end_pill)
     };
 
@@ -343,7 +356,8 @@ pub fn view(s: &PillOverlayState, _: &mut Cx<PillOverlayState>) -> El {
         .w(PILL_WIDTH)
         .h(PILL_HEIGHT)
         .radius(999.0)
-        .fill(pill_fill)
+        .fill(pill_tint)
+        .system_material_with(SystemMaterial::Popover, material_params)
         .border(1.0, t.border_strong)
         .shadow(
             8.0,
