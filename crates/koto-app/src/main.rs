@@ -64,6 +64,12 @@ fn on_key_up_capture(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {
     false
 }
 
+fn on_window_focus(s: &mut KotoState, focused: bool, _: &mut Tx) {
+    if !focused {
+        s.release_space_push_to_talk_on_blur();
+    }
+}
+
 fn on_global_dictation_shortcut(s: &mut KotoState, ev: GlobalShortcutEvent, _: &mut Tx) {
     match s.app_settings.dictation_mode {
         DictationMode::Toggle => {
@@ -112,6 +118,7 @@ fn main() {
         .srgb_blend(true)
         .prewarm_effects(true)
         .on_key_up_capture(on_key_up_capture)
+        .on_focus(on_window_focus)
         .global_shortcut_hold("ctrl+alt+space", on_global_dictation_shortcut)
         .run();
 }
@@ -146,7 +153,9 @@ mod tests {
         };
         let mut rt = App::new(spec)
             .on_key_up_capture(on_key_up_capture)
+            .on_focus(on_window_focus)
             .headless_runtime((960.0, 640.0), Env::new(true, 1.0));
+        rt.window_focus(true);
         rt.update(|s, _| s.set_dictation_mode(DictationMode::PushToTalk));
         rt.frame(0.0);
 
@@ -164,6 +173,18 @@ mod tests {
         });
         rt.frame(1.0 / 60.0);
         assert!(consumed);
+        assert!(!rt.state.shared.is_listening);
+
+        // Losing window focus while holding Space in PushToTalk must also release listening.
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.shared.is_listening);
+
+        rt.window_focus(false);
+        rt.frame(1.0 / 60.0);
         assert!(!rt.state.shared.is_listening);
     }
 }

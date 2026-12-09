@@ -52,6 +52,7 @@ pub struct KotoState {
     pub last_poll_t: Option<f64>,
     pub last_envelope: f32,
     pub dragging_canvas: bool,
+    pub space_ptt_held: bool,
 }
 
 impl KotoState {
@@ -82,6 +83,7 @@ impl KotoState {
             last_poll_t: None,
             last_envelope: 0.0,
             dragging_canvas: false,
+            space_ptt_held: false,
         }
     }
 
@@ -140,6 +142,9 @@ impl KotoState {
 
     /// Sets listening state, updating audio capture, visual pulse, and start/stop chimes.
     pub fn set_listening(&mut self, listening: bool) {
+        if !listening {
+            self.space_ptt_held = false;
+        }
         if self.shared.is_listening == listening {
             return;
         }
@@ -166,7 +171,17 @@ impl KotoState {
     pub fn handle_space_key_down(&mut self) {
         match self.app_settings.dictation_mode {
             DictationMode::Toggle => self.toggle_listening(),
-            DictationMode::PushToTalk => self.set_listening(true),
+            DictationMode::PushToTalk => {
+                self.space_ptt_held = true;
+                self.set_listening(true);
+            }
+        }
+    }
+
+    /// Stops Space-triggered push-to-talk if focus leaves the window before key-up arrives.
+    pub fn release_space_push_to_talk_on_blur(&mut self) {
+        if self.space_ptt_held && self.app_settings.dictation_mode == DictationMode::PushToTalk {
+            self.set_listening(false);
         }
     }
 
