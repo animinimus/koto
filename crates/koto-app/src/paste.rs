@@ -1,5 +1,6 @@
 //! Platform helpers for foreground checks, anti-cheat detection, and cursor pasting.
 
+#[cfg(any(target_os = "windows", test))]
 const PROTECTED_PROCESS_NAMES: &[&str] = &[
     "vgk.exe",
     "vgc.exe",
@@ -16,6 +17,7 @@ const PROTECTED_PROCESS_NAMES: &[&str] = &[
 ];
 
 /// Returns `true` when `exe` matches a known anti-cheat or protected game executable.
+#[cfg(any(target_os = "windows", test))]
 pub fn is_protected_process_name(exe: &str) -> bool {
     let base = exe.rsplit(['\\', '/']).next().unwrap_or(exe).trim();
     let lower = base.to_ascii_lowercase();
@@ -37,26 +39,29 @@ pub fn has_active_protected_process() -> bool {
         unsafe {
             let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             if snap == INVALID_HANDLE_VALUE || snap.is_null() {
-                return false;
+                // Fail closed so a snapshot error falls back to Clipboard-Only.
+                return true;
             }
             let mut entry: PROCESSENTRY32W = zeroed();
             entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+            if Process32FirstW(snap, &mut entry) == 0 {
+                CloseHandle(snap);
+                return true;
+            }
             let mut found = false;
-            if Process32FirstW(snap, &mut entry) != 0 {
-                loop {
-                    let end = entry
-                        .szExeFile
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(entry.szExeFile.len());
-                    let exe = String::from_utf16_lossy(&entry.szExeFile[..end]);
-                    if is_protected_process_name(&exe) {
-                        found = true;
-                        break;
-                    }
-                    if Process32NextW(snap, &mut entry) == 0 {
-                        break;
-                    }
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let exe = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                if is_protected_process_name(&exe) {
+                    found = true;
+                    break;
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
                 }
             }
             CloseHandle(snap);

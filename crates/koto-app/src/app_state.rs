@@ -205,15 +205,14 @@ impl KotoState {
     pub fn poll_dictation_finalize(&mut self, tx: &mut Tx) {
         match self.dictation.poll_finalize(&self.asr_snap) {
             FinalizeReady::Ready(entry) => {
-                let protected = crate::paste::has_active_protected_process();
-                let should_paste = !protected && !crate::paste::is_current_process_foreground();
-                let notice = crate::paste::clipboard_only_notice(protected);
-                tx.copy_then(entry.text, move |s: &mut KotoState, res, _| {
+                tx.copy_then(entry.text, |s: &mut KotoState, res, _| {
                     if res.is_ok() {
-                        if should_paste {
+                        let protected = crate::paste::has_active_protected_process();
+                        if !protected && !crate::paste::is_current_process_foreground() {
                             crate::paste::trigger_paste_shortcut();
                         } else {
-                            s.dictation.last_status_notice = Some(notice.to_string());
+                            s.dictation.last_status_notice =
+                                Some(crate::paste::clipboard_only_notice(protected).to_string());
                         }
                     }
                 });
