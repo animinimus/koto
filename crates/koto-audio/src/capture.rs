@@ -70,6 +70,7 @@ pub(crate) fn open_input_device(
     shared: &Arc<AudioShared>,
     cmd_tx: &Sender<AudioCommand>,
     device_id: Option<&str>,
+    stream_gen: u64,
 ) -> Result<(Stream, String, u32, Option<String>), String> {
     let host = cpal::default_host();
     let device = match device_id {
@@ -110,8 +111,11 @@ pub(crate) fn open_input_device(
         // Transient buffer glitches or auto-reroutes keep the stream alive; do not mark mic dead.
         ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged => {}
         _ => {
+            if err_shared.stream_gen.load(Ordering::Acquire) != stream_gen {
+                return;
+            }
             set_stream_unavailable(&err_shared, format!("Microphone stream error: {err}"));
-            let _ = err_tx.send(AudioCommand::RecoverInvalidated);
+            let _ = err_tx.send(AudioCommand::RecoverInvalidated(stream_gen));
         }
     };
 
@@ -222,6 +226,7 @@ mod tests {
             mono_scratch: Mutex::new(Vec::with_capacity(2048)),
             frame_ring: AudioFrameRing::new(48_000, 48_000),
             recording_epoch: AtomicU64::new(u64::from(recording_active)),
+            stream_gen: AtomicU64::new(0),
             stream_failed: AtomicBool::new(false),
         }
     }

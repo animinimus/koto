@@ -107,6 +107,7 @@ pub struct AcousticFieldState {
     pub(super) ripples: Vec<Ripple>,
     pub(super) wake: VecDeque<WakeNode>,
     pub(super) pending_wake_break: bool,
+    pub(super) held_wake_anchor: Option<(f32, f32)>,
     pub(super) pointer_plate: Option<(f32, f32)>,
     pub(super) pointer_energy: f32,
     pub(super) parting: f32,

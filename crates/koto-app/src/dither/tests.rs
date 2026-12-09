@@ -230,11 +230,31 @@ fn press_outside_plate_preserves_stroke_break_and_slow_hold_keeps_anchor() {
     for _ in 0..120 {
         field.step(1.0 / 60.0, silence, &config);
     }
-    assert_eq!(field.wake.len(), 1);
+    assert!(field.wake.is_empty());
     field.pointer_move_local(520.0, 290.0);
     field.pointer_up_local();
     field.step(1.0 / 60.0, silence, &config);
     assert_eq!(field.wake.len(), 2);
     assert!(field.wake[0].connected);
     assert!(!field.wake[1].connected);
+
+    for _ in 0..120 {
+        field.step(1.0 / 60.0, silence, &config);
+    }
+    assert!(field.wake.is_empty());
+
+    // Pressing, dragging, holding past WAKE_MAX_AGE_SECS so the old wake expires, then moving again
+    // should still anchor at the last held position and produce a 2-node wake segment.
+    field.pointer_down_local(480.0, 290.0);
+    field.pointer_move_local(520.0, 290.0);
+    for _ in 0..120 {
+        field.step(1.0 / 60.0, silence, &config);
+    }
+    assert!(field.wake.is_empty());
+    field.pointer_move_local(700.0, 290.0);
+    field.pointer_up_local();
+    field.step(1.0 / 60.0, silence, &config);
+    assert_eq!(field.wake.len(), 2);
+    assert!(field.wake[0].connected);
+    assert!(field.wake[1].strength > 0.0);
 }

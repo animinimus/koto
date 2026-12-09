@@ -74,7 +74,7 @@ pub(crate) enum AudioCommand {
     Cancel(u64),
     SetMonitoring(bool),
     SelectDevice(Option<String>),
-    RecoverInvalidated,
+    RecoverInvalidated(u64),
     Shutdown,
 }
 
@@ -84,6 +84,7 @@ pub(crate) struct AudioShared {
     pub(crate) mono_scratch: Mutex<Vec<f32>>,
     pub(crate) frame_ring: AudioFrameRing,
     pub(crate) recording_epoch: AtomicU64,
+    pub(crate) stream_gen: AtomicU64,
     pub(crate) stream_failed: AtomicBool,
 }
 
@@ -129,6 +130,7 @@ impl AudioEngine {
             // ~4 seconds capacity at 48 kHz so ASR worker never misses frames under transient load.
             frame_ring: AudioFrameRing::new(48_000 * 4, 48_000),
             recording_epoch: AtomicU64::new(u64::from(start_listening)),
+            stream_gen: AtomicU64::new(0),
             stream_failed: AtomicBool::new(false),
         });
 
@@ -241,24 +243,33 @@ struct WorkerState {
     wants_listening: bool,
     wants_monitoring: bool,
     recover_attempted: bool,
+    stream_gen: u64,
 }
 
 impl WorkerState {
+    fn drop_active_stream(&mut self, shared: &AudioShared) {
+        self.stream_gen = self.stream_gen.wrapping_add(1);
+        shared.stream_gen.store(self.stream_gen, Ordering::Release);
+        self.active_stream = None;
+        self.active_device_id = None;
+    }
+
     fn sync_stream(&mut self, shared: &Arc<AudioShared>, cmd_tx: &Sender<AudioCommand>) {
         if !(self.wants_listening || self.wants_monitoring) {
-            self.active_stream = None;
-            self.active_device_id = None;
+            self.drop_active_stream(shared);
             reset_paused_snapshot(shared, &self.last_device_name);
             return;
         }
 
         if self.active_stream.is_some() && shared.stream_failed.load(Ordering::Acquire) {
-            self.active_stream = None;
-            self.active_device_id = None;
+            self.drop_active_stream(shared);
         }
 
         if self.active_stream.is_none() {
-            match open_input_device(shared, cmd_tx, self.selected_device_id.as_deref()) {
+            self.stream_gen = self.stream_gen.wrapping_add(1);
+            let next_gen = self.stream_gen;
+            shared.stream_gen.store(next_gen, Ordering::Release);
+            match open_input_device(shared, cmd_tx, self.selected_device_id.as_deref(), next_gen) {
                 Ok((stream, device_name, sample_rate, resolved_id)) => {
                     self.last_device_name = device_name;
                     self.last_sample_rate = sample_rate;
@@ -308,6 +319,7 @@ fn run_audio_worker(
         wants_listening: initial_listening,
         wants_monitoring: false,
         recover_attempted: false,
+        stream_gen: 0,
     };
 
     while let Ok(cmd) = cmd_rx.recv() {
@@ -319,8 +331,7 @@ fn run_audio_worker(
                     && state.active_stream.is_some()
                     && default_input_device_id() != state.active_device_id
                 {
-                    state.active_stream = None;
-                    state.active_device_id = None;
+                    state.drop_active_stream(&shared);
                 }
                 state.sync_stream(&shared, &cmd_tx);
             }
@@ -346,17 +357,18 @@ fn run_audio_worker(
                 if let Ok(mut snap) = shared.snapshot.lock() {
                     snap.selected_device_id = state.selected_device_id.clone();
                 }
-                state.active_stream = None;
-                state.active_device_id = None;
+                state.drop_active_stream(&shared);
                 shared.frame_ring.clear();
                 state.last_device_name = resolve_device_label(state.selected_device_id.as_deref());
                 state.sync_stream(&shared, &cmd_tx);
             }
-            AudioCommand::RecoverInvalidated => {
-                if !state.recover_attempted && (state.wants_listening || state.wants_monitoring) {
+            AudioCommand::RecoverInvalidated(failed_gen) => {
+                if failed_gen == state.stream_gen
+                    && !state.recover_attempted
+                    && (state.wants_listening || state.wants_monitoring)
+                {
                     state.recover_attempted = true;
-                    state.active_stream = None;
-                    state.active_device_id = None;
+                    state.drop_active_stream(&shared);
                     state.sync_stream(&shared, &cmd_tx);
                 }
             }
@@ -428,6 +440,7 @@ mod tests {
             mono_scratch: Mutex::new(Vec::new()),
             frame_ring: AudioFrameRing::new(4096, 48_000),
             recording_epoch: AtomicU64::new(0),
+            stream_gen: AtomicU64::new(0),
             stream_failed: AtomicBool::new(false),
         };
         set_stream_unavailable(&shared, "stream error".into());
