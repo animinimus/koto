@@ -6,7 +6,7 @@ mod overlay;
 mod safety;
 mod widgets;
 
-use rune::{Color, El, Icon, ScrollSpec, TextStyle, col, el, icon, row, text};
+use rune::{Color, El, Icon, ScrollSpec, TextStyle, col, icon, row, text};
 
 use crate::app_state::{KotoState, SettingsTab};
 use crate::assets::{AUDIO_WAVE, MIC_01, PIP_ON, SHIELD_01, SLIDERS_HORIZONTAL};
@@ -122,7 +122,7 @@ pub fn render(s: &KotoState, win_size: (f32, f32)) -> El {
         SettingsTab::Safety => safety::render(s),
     };
 
-    let content_scroll = el()
+    let content_scroll = col()
         .key("settings-content-scroll")
         .grow(1.0)
         .min_w(0.0)
@@ -130,7 +130,7 @@ pub fn render(s: &KotoState, win_size: (f32, f32)) -> El {
         .h_full()
         .scroll(ScrollSpec::default())
         .pr(4.0)
-        .child(content);
+        .child(content.shrink_by(0.0));
 
     let body = row()
         .key("settings-body")

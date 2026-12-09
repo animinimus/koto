@@ -5,8 +5,10 @@ use koto_asr::{
 use koto_audio::{AudioEngine, AudioSnapshot, InputDeviceInfo, MicStatus};
 use rune::Waker;
 
+use crate::chimes::ChimeBank;
 use crate::dither::shader::FieldShaderUniforms;
 use crate::dither::{AcousticFieldState, AudioTelemetry, DitherConfig, SharedVisualState};
+use crate::settings_store::{AppSettings, DictationMode};
 use crate::theme::ThemeTokens;
 
 /// Active floating modal panel inside Koto's main window.
@@ -30,6 +32,9 @@ pub enum SettingsTab {
 /// Root application state for Koto's Rune shell.
 pub struct KotoState {
     pub theme: ThemeTokens,
+    pub app_settings: AppSettings,
+    pub persist_settings: bool,
+    pub chimes: Option<ChimeBank>,
     pub audio: Option<AudioEngine>,
     pub audio_snap: AudioSnapshot,
     pub asr: Option<AsrController>,
@@ -47,6 +52,7 @@ pub struct KotoState {
     pub last_poll_t: Option<f64>,
     pub last_envelope: f32,
     pub dragging_canvas: bool,
+    pub space_ptt_held: bool,
 }
 
 impl KotoState {
@@ -57,6 +63,9 @@ impl KotoState {
         let initial = field.pack_uniforms(&shared.config, theme.dark);
         Self {
             theme,
+            app_settings: AppSettings::default(),
+            persist_settings: false,
+            chimes: None,
             audio: None,
             audio_snap: AudioSnapshot::default(),
             asr: None,
@@ -74,6 +83,28 @@ impl KotoState {
             last_poll_t: None,
             last_envelope: 0.0,
             dragging_canvas: false,
+            space_ptt_held: false,
+        }
+    }
+
+    /// Loads saved app preferences and initializes chime audio playback (windowed launch).
+    pub fn init_preferences(&mut self) {
+        self.app_settings = AppSettings::load();
+        self.persist_settings = true;
+        self.theme = if self.app_settings.dark_mode {
+            ThemeTokens::dark()
+        } else {
+            ThemeTokens::light()
+        };
+        if self.chimes.is_none() {
+            self.chimes = Some(ChimeBank::open());
+        }
+        self.sync_uniforms();
+    }
+
+    fn save_app_settings(&self) {
+        if self.persist_settings {
+            self.app_settings.save();
         }
     }
 
@@ -109,13 +140,80 @@ impl KotoState {
         self.uniforms.push(&packed);
     }
 
-    pub fn toggle_listening(&mut self) {
-        self.shared.is_listening = !self.shared.is_listening;
+    /// Sets listening state, updating audio capture, visual pulse, and start/stop chimes.
+    pub fn set_listening(&mut self, listening: bool) {
+        if !listening {
+            self.space_ptt_held = false;
+        }
+        if self.shared.is_listening == listening {
+            return;
+        }
+        self.shared.is_listening = listening;
         if let Some(audio) = &self.audio {
-            audio.set_listening(self.shared.is_listening);
+            audio.set_listening(listening);
+        }
+        if let Some(chimes) = &self.chimes {
+            if listening && self.app_settings.start_chime {
+                chimes.play_start();
+            } else if !listening && self.app_settings.stop_chime {
+                chimes.play_stop();
+            }
         }
         self.field.trigger_pulse(0.70);
         self.sync_uniforms();
+    }
+
+    pub fn toggle_listening(&mut self) {
+        self.set_listening(!self.shared.is_listening);
+    }
+
+    /// Handles a Space key press according to the active dictation mode.
+    pub fn handle_space_key_down(&mut self) {
+        match self.app_settings.dictation_mode {
+            DictationMode::Toggle => self.toggle_listening(),
+            DictationMode::PushToTalk => {
+                self.space_ptt_held = true;
+                self.set_listening(true);
+            }
+        }
+    }
+
+    /// Stops Space-triggered push-to-talk if focus leaves the window before key-up arrives.
+    pub fn release_space_push_to_talk_on_blur(&mut self) {
+        if self.space_ptt_held && self.app_settings.dictation_mode == DictationMode::PushToTalk {
+            self.set_listening(false);
+        }
+    }
+
+    pub fn set_dictation_mode(&mut self, mode: DictationMode) {
+        if self.app_settings.dictation_mode == mode {
+            return;
+        }
+        self.app_settings.dictation_mode = mode;
+        if mode == DictationMode::PushToTalk {
+            self.set_listening(false);
+        }
+        self.save_app_settings();
+    }
+
+    pub fn toggle_start_chime(&mut self) {
+        self.app_settings.start_chime = !self.app_settings.start_chime;
+        if self.app_settings.start_chime
+            && let Some(chimes) = &self.chimes
+        {
+            chimes.play_start();
+        }
+        self.save_app_settings();
+    }
+
+    pub fn toggle_stop_chime(&mut self) {
+        self.app_settings.stop_chime = !self.app_settings.stop_chime;
+        if self.app_settings.stop_chime
+            && let Some(chimes) = &self.chimes
+        {
+            chimes.play_stop();
+        }
+        self.save_app_settings();
     }
 
     pub fn toggle_history(&mut self) {
@@ -180,6 +278,17 @@ impl KotoState {
     pub fn update_dither_config(&mut self, f: impl FnOnce(&mut DitherConfig)) {
         f(&mut self.shared.config);
         self.sync_uniforms();
+    }
+
+    pub fn set_dark_mode(&mut self, dark: bool) {
+        self.app_settings.dark_mode = dark;
+        self.theme = if dark {
+            ThemeTokens::dark()
+        } else {
+            ThemeTokens::light()
+        };
+        self.sync_uniforms();
+        self.save_app_settings();
     }
 
     pub fn select_asr_model(&mut self, model_id: ModelId) {

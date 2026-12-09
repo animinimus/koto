@@ -1961,6 +1961,8 @@ dependencies = [
  "koto-asr",
  "koto-audio",
  "rune",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
