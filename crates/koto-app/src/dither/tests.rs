@@ -225,13 +225,16 @@ fn press_outside_plate_preserves_stroke_break_and_slow_hold_keeps_anchor() {
     }
     assert!(field.wake.is_empty());
 
-    // Holding pointer still for >0.25s before dragging should still preserve the anchor.
+    // Holding pointer still past WAKE_MAX_AGE_SECS (>1.45s) before moving should preserve the wake.
     field.pointer_down_local(480.0, 290.0);
-    for _ in 0..20 {
+    for _ in 0..120 {
         field.step(1.0 / 60.0, silence, &config);
     }
     assert_eq!(field.wake.len(), 1);
-    field.pointer_move_local(500.0, 290.0);
+    field.pointer_move_local(520.0, 290.0);
+    field.pointer_up_local();
+    field.step(1.0 / 60.0, silence, &config);
     assert_eq!(field.wake.len(), 2);
     assert!(field.wake[0].connected);
+    assert!(!field.wake[1].connected);
 }

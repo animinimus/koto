@@ -140,6 +140,7 @@ impl AcousticFieldState {
         if !head.connected && head.strength == 0.0 {
             if dist_head >= 0.006 {
                 if let Some(anchor) = self.wake.front_mut() {
+                    anchor.age = 0.0;
                     anchor.strength = 0.72;
                 }
                 let move_str = (0.55 + dist_head * 4.5).clamp(0.55, 1.0);
