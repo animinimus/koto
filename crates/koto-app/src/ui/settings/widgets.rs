@@ -146,7 +146,7 @@ pub fn surface_card(key: &'static str, theme: &ThemeTokens, child: El) -> El {
 }
 
 /// Compact muted pill label (no numeric counts).
-pub fn status_pill(label: &'static str, color: Color, theme: &ThemeTokens) -> El {
+pub fn status_pill(label: impl Into<String>, color: Color, theme: &ThemeTokens) -> El {
     row()
         .px(9.0)
         .py(4.0)

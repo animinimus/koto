@@ -12,7 +12,10 @@ pub fn render(s: &KotoState) -> El {
     let status_line = match &snap.status {
         MicStatus::Listening { device_name, .. } => device_name.clone(),
         MicStatus::Paused { device_name } => {
-            format!("{device_name} · Paused (press Space to listen)")
+            format!(
+                "{device_name} · Paused (press {})",
+                s.app_settings.hotkey_display()
+            )
         }
         MicStatus::Unavailable(reason) => reason.clone(),
     };

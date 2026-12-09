@@ -1,6 +1,7 @@
 pub mod dock;
 pub mod floating_panel;
 pub mod history;
+pub mod pill;
 pub mod settings;
 pub mod titlebar;
 
@@ -27,6 +28,7 @@ fn handle_canvas_drag(s: &mut KotoState, d: &mut Drag, tx: &mut Tx) {
 /// Root view for Koto's main window: frameless titlebar, Chladni Bayer field, bottom dock, and floating panels.
 pub fn view(s: &KotoState, cx: &mut Cx<KotoState>) -> El {
     cx.press_cursor(Cursor::Pointer);
+    cx.web_focus();
     let t = &s.theme;
     let win_size = cx.window_size();
 
@@ -271,5 +273,89 @@ mod tests {
             custom_y_after < custom_y_before,
             "expected Transcription scroll to move custom-local-card upward: before={custom_y_before}, after={custom_y_after}"
         );
+    }
+
+    #[test]
+    fn history_panel_shows_recorded_dictations() {
+        let mut state = KotoState::new();
+        state.active_panel = ActivePanel::History;
+        state
+            .dictation
+            .recent_entries
+            .push(crate::dictation::DictationEntry {
+                text: "Dictated sentence from pill session.".to_string(),
+                duration_secs: 14,
+                model_label: "Parakeet Ultra".to_string(),
+            });
+
+        let mut rt = Runtime::new(state, view, (960.0, 640.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        assert!(rt.find("history-list").is_some());
+        assert!(rt.find("history-entry-0").is_some());
+        assert!(rt.find("history-copy-0").is_some());
+
+        // Focusing a button inside the modal (via Tab) should let Space activate it rather than
+        // toggling dictation listening.
+        let mut copy_focused = false;
+        for step in 0..8 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::default(),
+            });
+            rt.frame((step + 1) as f64 / 60.0);
+            if rt
+                .elements()
+                .into_iter()
+                .find(|e| e.focused)
+                .and_then(|e| e.key)
+                .as_deref()
+                == Some("history-copy-0")
+            {
+                copy_focused = true;
+                break;
+            }
+        }
+        assert!(copy_focused, "history-copy-0 must be reachable via Tab");
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(10.0 / 60.0);
+        assert!(!rt.state.shared.is_listening);
+    }
+
+    #[test]
+    fn dock_shows_cancel_control_while_listening_and_displays_status_notice() {
+        let mut state = KotoState::new();
+        state.dictation.last_status_notice =
+            Some("Clipboard Only — protected game or anti-cheat active".to_string());
+        let mut rt = Runtime::new(state, view, (960.0, 640.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        assert!(rt.find("dock-cancel").is_none());
+        let hint_text = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("dock-hint"))
+            .and_then(|e| e.text);
+        assert_eq!(
+            hint_text.as_deref(),
+            Some("Clipboard Only — protected game or anti-cheat active")
+        );
+
+        let (mx, my) = rt.find("dock-mic").unwrap();
+        rt.pointer_down(mx, my);
+        rt.pointer_up(mx, my);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.shared.is_listening);
+        assert!(rt.find("dock-cancel").is_some());
+
+        let (cx, cy) = rt.find("dock-cancel").unwrap();
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(2.0 / 60.0);
+        assert!(!rt.state.shared.is_listening);
+        assert!(rt.find("dock-cancel").is_none());
     }
 }

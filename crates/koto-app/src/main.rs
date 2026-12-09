@@ -1,11 +1,14 @@
 mod app_state;
 mod assets;
 mod chimes;
+mod dictation;
 mod dither;
+mod paste;
 mod settings_store;
 mod theme;
 mod ui;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use rune::{
@@ -14,21 +17,21 @@ use rune::{
 };
 
 use crate::app_state::{ActivePanel, KotoState, SettingsTab};
-use crate::settings_store::DictationMode;
+use crate::settings_store::{AppSettings, DictationMode};
 
 const FIELD_WAKE: WakeKey = WakeKey::new(1);
 
 fn setup(s: &mut KotoState, waker: Waker) {
     if !rune::is_headless() {
         s.init_preferences();
-        let start_listening = s.app_settings.dictation_mode == DictationMode::Toggle;
-        s.start_audio(start_listening);
+        s.start_audio(false);
         s.start_asr(waker);
     }
 }
 
 fn poll(s: &mut KotoState, t: f64, tx: &mut Tx) -> bool {
     s.step_frame(t);
+    s.poll_dictation_finalize(tx);
     tx.wake_after_key(FIELD_WAKE, Duration::from_millis(s.next_frame_delay_ms()));
     true
 }
@@ -50,6 +53,10 @@ fn on_key(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {
             s.close_panel();
             true
         }
+        Key::Escape if s.shared.is_listening => {
+            s.cancel_dictation();
+            true
+        }
         _ => false,
     }
 }
@@ -65,6 +72,7 @@ fn on_key_up_capture(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {
 }
 
 fn on_window_focus(s: &mut KotoState, focused: bool, _: &mut Tx) {
+    s.window_focused = focused;
     if !focused {
         s.release_space_push_to_talk_on_blur();
     }
@@ -113,14 +121,37 @@ fn main() {
         ..AppSpec::new("Koto", (960.0, 640.0), KotoState::new, ui::view)
     };
 
-    App::new(spec)
+    let initial_hotkey = AppSettings::load().validated_hotkey();
+
+    let mut app = App::new(spec)
         .titlebar(titlebar)
         .srgb_blend(true)
         .prewarm_effects(true)
         .on_key_up_capture(on_key_up_capture)
         .on_focus(on_window_focus)
-        .global_shortcut_hold("ctrl+alt+space", on_global_dictation_shortcut)
-        .run();
+        .global_shortcut_hold(&initial_hotkey, on_global_dictation_shortcut);
+
+    let app_handle = app.handle();
+    let end_handle = app_handle.clone();
+    let cancel_handle = app_handle;
+    let pill_overlay = app.overlay(
+        ui::pill::configured_overlay(),
+        ui::pill::PillOverlayState::with_actions(ui::pill::PillActions {
+            on_end: Arc::new(move || {
+                end_handle.update(|s, _| s.set_listening(false));
+            }),
+            on_cancel: Arc::new(move || {
+                cancel_handle.update(|s, _| s.cancel_dictation());
+            }),
+        }),
+    );
+
+    app.init(move || {
+        let mut state = KotoState::new();
+        state.attach_pill_overlay(pill_overlay);
+        state
+    })
+    .run();
 }
 
 #[cfg(test)]
@@ -186,5 +217,32 @@ mod tests {
         rt.window_focus(false);
         rt.frame(1.0 / 60.0);
         assert!(!rt.state.shared.is_listening);
+    }
+
+    #[test]
+    fn escape_cancels_active_listening_without_queueing_finalize() {
+        let mut rt = Runtime::new(
+            KotoState::new(),
+            ui::view,
+            (960.0, 640.0),
+            Env::new(true, 1.0),
+        );
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.shared.is_listening);
+
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(2.0 / 60.0);
+        assert!(!rt.state.shared.is_listening);
+        assert!(!rt.state.dictation.has_pending());
     }
 }

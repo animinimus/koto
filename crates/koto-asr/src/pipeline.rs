@@ -24,6 +24,7 @@ struct UtteranceBuffer {
     started: Instant,
     last_non_stream_preview: Instant,
     next_utterance_id: u64,
+    active_session_id: u64,
     stream_fed_from_start: bool,
 }
 
@@ -34,6 +35,7 @@ impl UtteranceBuffer {
             started: Instant::now(),
             last_non_stream_preview: Instant::now(),
             next_utterance_id: 1,
+            active_session_id: 0,
             stream_fed_from_start: false,
         }
     }
@@ -143,6 +145,7 @@ fn commit_utterance(
         if !final_text.is_empty() {
             t.committed.push(UtteranceRecord {
                 id: utterance.next_utterance_id,
+                session_id: utterance.active_session_id,
                 text: final_text,
                 model_label,
                 duration_ms: duration_ms.max(elapsed_ms),
@@ -198,9 +201,53 @@ pub(crate) fn run_asr_worker(
                         reload_engine_for_settings(&shared, &mut engine);
                     }
                 }
+                WorkerCommand::BeginSession(seq) => {
+                    utterance.active_session_id = seq;
+                }
+                WorkerCommand::FinishSession(seq) => {
+                    let live_preview = shared.settings().live_preview;
+                    let sample_rate = audio.drain_raw_samples(&mut raw_scratch);
+                    if !raw_scratch.is_empty() {
+                        if resampler.input_rate() != sample_rate {
+                            let _ = resampler.set_input_rate(sample_rate);
+                        }
+                        pcm_16k.clear();
+                        if resampler.push_into(&raw_scratch, &mut pcm_16k).is_ok()
+                            && !pcm_16k.is_empty()
+                        {
+                            vad.push_samples(&pcm_16k, &mut vad_events);
+                        }
+                    }
+                    if vad.is_speaking() {
+                        vad.flush_end(&mut vad_events);
+                    }
+                    process_vad_events(
+                        &shared,
+                        &mut engine,
+                        &mut vad,
+                        &mut utterance,
+                        &mut vad_events,
+                        &mut pending_reload,
+                        live_preview,
+                    );
+                    resampler.reset();
+                    vad.reset();
+                    utterance.reset_for_new_segment(false);
+                    raw_scratch.clear();
+                    pcm_16k.clear();
+                    was_listening = false;
+                    shared.update_transcript(|t| {
+                        t.is_speaking = false;
+                        t.flush_ack_seq = t.flush_ack_seq.max(seq);
+                    });
+                }
                 WorkerCommand::ClearTranscript => {
+                    resampler.reset();
                     utterance.reset_for_new_segment(false);
                     vad.reset();
+                    raw_scratch.clear();
+                    pcm_16k.clear();
+                    was_listening = false;
                     if let Some(loaded) = engine.as_mut() {
                         loaded.engine.reset();
                     }
@@ -210,7 +257,6 @@ pub(crate) fn run_asr_worker(
                     }
                     shared.update_transcript(|t| {
                         t.interim_text.clear();
-                        t.committed.clear();
                         t.is_speaking = false;
                     });
                 }
@@ -239,105 +285,15 @@ pub(crate) fn run_asr_worker(
 
         let live_preview = shared.settings().live_preview;
 
-        for ev in vad_events.drain(..) {
-            match ev {
-                VadEvent::SpeechStart { audio: pre_roll } => {
-                    let can_stream =
-                        live_preview && engine.as_ref().is_some_and(|e| e.engine.is_streaming());
-                    utterance.reset_for_new_segment(can_stream);
-                    utterance.pcm.extend_from_slice(&pre_roll);
-
-                    let mut interim = None;
-                    if let Some(loaded) = engine.as_mut() {
-                        loaded.engine.reset();
-                        if utterance.stream_fed_from_start {
-                            match loaded.engine.feed_streaming_chunk(&pre_roll) {
-                                Ok(text) => interim = text,
-                                Err(_) => utterance.stream_fed_from_start = false,
-                            }
-                        }
-                    }
-
-                    shared.update_transcript(|t| {
-                        t.is_speaking = true;
-                        if let Some(text) = interim {
-                            t.interim_text = text;
-                        }
-                        t.vad_probability = vad.last_probability();
-                    });
-                }
-                VadEvent::SpeechAudio(chunk) => {
-                    utterance.pcm.extend_from_slice(&chunk);
-                    if let Some(loaded) = engine.as_mut() {
-                        if loaded.engine.is_streaming() {
-                            if utterance.stream_fed_from_start {
-                                if live_preview {
-                                    match loaded.engine.feed_streaming_chunk(&chunk) {
-                                        Ok(Some(interim)) => {
-                                            shared.update_transcript(|t| {
-                                                t.interim_text = interim;
-                                                t.vad_probability = vad.last_probability();
-                                            });
-                                        }
-                                        Ok(None) => {}
-                                        Err(_) => utterance.stream_fed_from_start = false,
-                                    }
-                                } else {
-                                    // Live Preview was turned off mid-utterance; fall back to full
-                                    // `utterance.pcm` at `SpeechEnd` so the final text stays complete.
-                                    utterance.stream_fed_from_start = false;
-                                }
-                            }
-                        } else if live_preview
-                            && utterance.pcm.len() >= NON_STREAMING_PREVIEW_MIN_SAMPLES
-                            && utterance.last_non_stream_preview.elapsed()
-                                >= NON_STREAMING_PREVIEW_INTERVAL
-                        {
-                            if let Ok(preview) = loaded.engine.transcribe_utterance(&utterance.pcm)
-                                && !preview.is_empty()
-                            {
-                                shared.update_transcript(|t| {
-                                    t.interim_text = preview;
-                                    t.vad_probability = vad.last_probability();
-                                });
-                            }
-                            utterance.last_non_stream_preview = Instant::now();
-                        }
-                    }
-
-                    // Bound utterance memory and TDT preview cost if VAD sees continuous speech/noise.
-                    if utterance.pcm.len() >= MAX_UTTERANCE_SAMPLES {
-                        commit_utterance(
-                            &shared,
-                            &mut engine,
-                            &mut utterance,
-                            vad.last_probability(),
-                            true,
-                        );
-                        if pending_reload {
-                            pending_reload = false;
-                            reload_engine_for_settings(&shared, &mut engine);
-                        }
-                        let can_stream = live_preview
-                            && engine.as_ref().is_some_and(|e| e.engine.is_streaming());
-                        utterance.reset_for_new_segment(can_stream);
-                    }
-                }
-                VadEvent::SpeechEnd => {
-                    commit_utterance(
-                        &shared,
-                        &mut engine,
-                        &mut utterance,
-                        vad.last_probability(),
-                        false,
-                    );
-                    if pending_reload {
-                        pending_reload = false;
-                        reload_engine_for_settings(&shared, &mut engine);
-                    }
-                }
-            }
-        }
+        process_vad_events(
+            &shared,
+            &mut engine,
+            &mut vad,
+            &mut utterance,
+            &mut vad_events,
+            &mut pending_reload,
+            live_preview,
+        );
 
         if !mic_listening && was_listening {
             resampler.reset();
@@ -349,6 +305,104 @@ pub(crate) fn run_asr_worker(
         }
 
         thread::sleep(Duration::from_millis(24));
+    }
+}
+
+fn process_vad_events(
+    shared: &Arc<SharedAsr>,
+    engine: &mut Option<LoadedEngine>,
+    vad: &mut VadSegmenter,
+    utterance: &mut UtteranceBuffer,
+    vad_events: &mut Vec<VadEvent>,
+    pending_reload: &mut bool,
+    live_preview: bool,
+) {
+    for ev in vad_events.drain(..) {
+        match ev {
+            VadEvent::SpeechStart { audio: pre_roll } => {
+                let can_stream =
+                    live_preview && engine.as_ref().is_some_and(|e| e.engine.is_streaming());
+                utterance.reset_for_new_segment(can_stream);
+                utterance.pcm.extend_from_slice(&pre_roll);
+
+                let mut interim = None;
+                if let Some(loaded) = engine.as_mut() {
+                    loaded.engine.reset();
+                    if utterance.stream_fed_from_start {
+                        match loaded.engine.feed_streaming_chunk(&pre_roll) {
+                            Ok(text) => interim = text,
+                            Err(_) => utterance.stream_fed_from_start = false,
+                        }
+                    }
+                }
+
+                shared.update_transcript(|t| {
+                    t.is_speaking = true;
+                    if let Some(text) = interim {
+                        t.interim_text = text;
+                    }
+                    t.vad_probability = vad.last_probability();
+                });
+            }
+            VadEvent::SpeechAudio(chunk) => {
+                utterance.pcm.extend_from_slice(&chunk);
+                if let Some(loaded) = engine.as_mut() {
+                    if loaded.engine.is_streaming() {
+                        if utterance.stream_fed_from_start {
+                            if live_preview {
+                                match loaded.engine.feed_streaming_chunk(&chunk) {
+                                    Ok(Some(interim)) => {
+                                        shared.update_transcript(|t| {
+                                            t.interim_text = interim;
+                                            t.vad_probability = vad.last_probability();
+                                        });
+                                    }
+                                    Ok(None) => {}
+                                    Err(_) => utterance.stream_fed_from_start = false,
+                                }
+                            } else {
+                                // Live Preview was turned off mid-utterance; fall back to full
+                                // `utterance.pcm` at `SpeechEnd` so the final text stays complete.
+                                utterance.stream_fed_from_start = false;
+                            }
+                        }
+                    } else if live_preview
+                        && utterance.pcm.len() >= NON_STREAMING_PREVIEW_MIN_SAMPLES
+                        && utterance.last_non_stream_preview.elapsed()
+                            >= NON_STREAMING_PREVIEW_INTERVAL
+                    {
+                        if let Ok(preview) = loaded.engine.transcribe_utterance(&utterance.pcm)
+                            && !preview.is_empty()
+                        {
+                            shared.update_transcript(|t| {
+                                t.interim_text = preview;
+                                t.vad_probability = vad.last_probability();
+                            });
+                        }
+                        utterance.last_non_stream_preview = Instant::now();
+                    }
+                }
+
+                // Bound utterance memory and TDT preview cost if VAD sees continuous speech/noise.
+                if utterance.pcm.len() >= MAX_UTTERANCE_SAMPLES {
+                    commit_utterance(shared, engine, utterance, vad.last_probability(), true);
+                    if *pending_reload {
+                        *pending_reload = false;
+                        reload_engine_for_settings(shared, engine);
+                    }
+                    let can_stream =
+                        live_preview && engine.as_ref().is_some_and(|e| e.engine.is_streaming());
+                    utterance.reset_for_new_segment(can_stream);
+                }
+            }
+            VadEvent::SpeechEnd => {
+                commit_utterance(shared, engine, utterance, vad.last_probability(), false);
+                if *pending_reload {
+                    *pending_reload = false;
+                    reload_engine_for_settings(shared, engine);
+                }
+            }
+        }
     }
 }
 

@@ -3,13 +3,15 @@ use koto_asr::{
     TranscriptSnapshot,
 };
 use koto_audio::{AudioEngine, AudioSnapshot, InputDeviceInfo, MicStatus};
-use rune::Waker;
+use rune::{OverlayHandle, Tx, Waker};
 
 use crate::chimes::ChimeBank;
+use crate::dictation::{DictationSession, FinalizeReady};
 use crate::dither::shader::FieldShaderUniforms;
 use crate::dither::{AcousticFieldState, AudioTelemetry, DitherConfig, SharedVisualState};
 use crate::settings_store::{AppSettings, DictationMode};
 use crate::theme::ThemeTokens;
+use crate::ui::pill::PillOverlayState;
 
 /// Active floating modal panel inside Koto's main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +55,8 @@ pub struct KotoState {
     pub last_envelope: f32,
     pub dragging_canvas: bool,
     pub space_ptt_held: bool,
+    pub window_focused: bool,
+    pub dictation: DictationSession,
 }
 
 impl KotoState {
@@ -84,7 +88,13 @@ impl KotoState {
             last_envelope: 0.0,
             dragging_canvas: false,
             space_ptt_held: false,
+            window_focused: false,
+            dictation: DictationSession::default(),
         }
+    }
+
+    pub fn attach_pill_overlay(&mut self, handle: OverlayHandle<PillOverlayState>) {
+        self.dictation.attach_pill(handle);
     }
 
     /// Loads saved app preferences and initializes chime audio playback (windowed launch).
@@ -99,6 +109,7 @@ impl KotoState {
         if self.chimes.is_none() {
             self.chimes = Some(ChimeBank::open());
         }
+        self.dictation.sync_pill_theme(self.theme);
         self.sync_uniforms();
     }
 
@@ -140,7 +151,7 @@ impl KotoState {
         self.uniforms.push(&packed);
     }
 
-    /// Sets listening state, updating audio capture, visual pulse, and start/stop chimes.
+    /// Sets listening state, updating audio capture, visual pulse, pill overlay, and chimes.
     pub fn set_listening(&mut self, listening: bool) {
         if !listening {
             self.space_ptt_held = false;
@@ -152,6 +163,23 @@ impl KotoState {
         if let Some(audio) = &self.audio {
             audio.set_listening(listening);
         }
+        if listening {
+            let sid = self.asr.as_ref().map_or(0, |a| a.begin_session());
+            self.dictation
+                .begin(sid, self.asr.is_some(), &self.asr_snap);
+            self.dictation.show_pill(
+                self.theme,
+                self.field.mini_wave_params(),
+                self.scaled_telemetry_bands(),
+            );
+        } else {
+            if let Some(sid) = self.dictation.request_finalize(&self.asr_snap)
+                && let Some(asr) = &self.asr
+            {
+                asr.finish_session(sid);
+            }
+            self.dictation.hide_pill();
+        }
         if let Some(chimes) = &self.chimes {
             if listening && self.app_settings.start_chime {
                 chimes.play_start();
@@ -161,6 +189,42 @@ impl KotoState {
         }
         self.field.trigger_pulse(0.70);
         self.sync_uniforms();
+    }
+
+    /// Cancels active dictation without copying or pasting any partial speech.
+    pub fn cancel_dictation(&mut self) {
+        self.dictation.cancel();
+        if let Some(audio) = &self.audio {
+            audio.cancel_and_discard();
+        }
+        if let Some(asr) = &self.asr {
+            asr.clear_transcript();
+        }
+        self.set_listening(false);
+    }
+
+    /// Checks whether a stopped dictation finished flushing and copies/pastes its final text.
+    pub fn poll_dictation_finalize(&mut self, tx: &mut Tx) {
+        if self.dictation.copy_in_flight || crate::paste::is_paste_in_flight() {
+            return;
+        }
+        match self.dictation.poll_finalize(&self.asr_snap) {
+            FinalizeReady::Ready(entry) => {
+                self.dictation.copy_in_flight = true;
+                tx.copy_then(entry.text, |s: &mut KotoState, res, _| {
+                    s.dictation.copy_in_flight = false;
+                    crate::paste::finish_copied_delivery(
+                        res,
+                        s.window_focused,
+                        &mut s.dictation.last_status_notice,
+                    );
+                });
+            }
+            FinalizeReady::Delayed => {
+                self.dictation.last_status_notice = Some("Still transcribing speech…".to_string());
+            }
+            FinalizeReady::Wait | FinalizeReady::Empty => {}
+        }
     }
 
     pub fn toggle_listening(&mut self) {
@@ -287,6 +351,7 @@ impl KotoState {
         } else {
             ThemeTokens::light()
         };
+        self.dictation.sync_pill_theme(self.theme);
         self.sync_uniforms();
         self.save_app_settings();
     }
@@ -365,6 +430,17 @@ impl KotoState {
             || !self.asr_snap.interim_text.is_empty()
     }
 
+    fn scaled_telemetry_bands(&self) -> [f32; 4] {
+        let sens = self.shared.config.sensitivity;
+        let b = self.audio_snap.telemetry.bands;
+        [
+            (b[0] * sens).clamp(0.0, 1.0),
+            (b[1] * sens).clamp(0.0, 1.0),
+            (b[2] * sens).clamp(0.0, 1.0),
+            (b[3] * sens).clamp(0.0, 1.0),
+        ]
+    }
+
     /// Advances physics using live microphone telemetry and pushes updated shader uniforms.
     pub fn step_frame(&mut self, t: f64) {
         let dt = match self.last_poll_t {
@@ -385,6 +461,7 @@ impl KotoState {
 
         if let Some(asr) = &self.asr {
             self.asr_snap = asr.transcript_snapshot();
+            self.dictation.observe(&self.asr_snap);
             self.asr_download = asr.download_status();
             self.asr_settings = asr.settings();
         }
@@ -393,12 +470,19 @@ impl KotoState {
         self.last_envelope = telemetry.envelope;
 
         self.field.step(dt, telemetry, &self.shared.config);
+        if self.shared.is_listening {
+            self.dictation
+                .sync_pill_live(self.field.mini_wave_params(), self.scaled_telemetry_bands());
+        }
         self.sync_uniforms();
     }
 
     /// Frame cadence matching `koto-gpui`: ~60 FPS when active/loading/downloading, ~16 FPS calm idle breathing.
     pub fn next_frame_delay_ms(&self) -> u64 {
-        if self.last_envelope > 0.015
+        if self.shared.is_listening
+            || self.dictation.has_pending()
+            || crate::paste::is_paste_in_flight()
+            || self.last_envelope > 0.015
             || self.dragging_canvas
             || self.field.is_animating()
             || self.is_asr_busy()

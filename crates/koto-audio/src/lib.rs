@@ -62,6 +62,7 @@ impl Default for AudioSnapshot {
 enum AudioCommand {
     Start,
     Pause,
+    Cancel,
     SelectDevice(Option<String>),
     Shutdown,
 }
@@ -138,6 +139,12 @@ impl AudioEngine {
         let _ = self.inner.cmd_tx.send(cmd);
     }
 
+    /// Stops listening immediately and discards unread buffered audio so nothing leaks into a new session.
+    pub fn cancel_and_discard(&self) {
+        self.inner.shared.frame_ring.clear();
+        let _ = self.inner.cmd_tx.send(AudioCommand::Cancel);
+    }
+
     /// Enumerates currently available input microphones (default device first).
     pub fn list_input_devices(&self) -> Vec<InputDeviceInfo> {
         enumerate_input_devices()
@@ -205,6 +212,12 @@ fn run_audio_worker(
             AudioCommand::Pause => {
                 wants_listening = false;
                 active_stream = None;
+                reset_paused_snapshot(&shared, &last_device_name);
+            }
+            AudioCommand::Cancel => {
+                wants_listening = false;
+                active_stream = None;
+                shared.frame_ring.clear();
                 reset_paused_snapshot(&shared, &last_device_name);
             }
             AudioCommand::SelectDevice(device_id) => {

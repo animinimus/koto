@@ -1,0 +1,357 @@
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use koto_asr::TranscriptSnapshot;
+use rune::OverlayHandle;
+
+use crate::theme::ThemeTokens;
+use crate::ui::pill::PillOverlayState;
+
+const FINALIZE_SLOW_NOTICE_AFTER: Duration = Duration::from_millis(2500);
+const MAX_HISTORY_ENTRIES: usize = 30;
+
+/// Completed dictation entry stored for History display and quick re-copying.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DictationEntry {
+    pub text: String,
+    pub duration_secs: u64,
+    pub model_label: String,
+}
+
+/// Outcome produced when polling pending dictation sessions for finalization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FinalizeReady {
+    Wait,
+    Delayed,
+    Empty,
+    Ready(DictationEntry),
+}
+
+#[derive(Debug, Clone)]
+struct ActiveDictation {
+    session_id: u64,
+    requires_worker_ack: bool,
+    started_at: Instant,
+    chunks: Vec<String>,
+    model_label: String,
+}
+
+#[derive(Debug, Clone)]
+struct PendingDictation {
+    session_id: u64,
+    requires_worker_ack: bool,
+    started_at: Instant,
+    stop_requested_at: Instant,
+    chunks: Vec<String>,
+    model_label: String,
+    slow_notice_sent: bool,
+}
+
+/// Tracks active dictation timing, incremental ASR collection, pill overlay sync, and history.
+#[derive(Default)]
+pub struct DictationSession {
+    active: Option<ActiveDictation>,
+    pending: VecDeque<PendingDictation>,
+    last_collected_id: u64,
+    pub copy_in_flight: bool,
+    pub recent_entries: Vec<DictationEntry>,
+    pub last_status_notice: Option<String>,
+    pub pill_overlay: Option<OverlayHandle<PillOverlayState>>,
+}
+
+impl DictationSession {
+    pub fn attach_pill(&mut self, handle: OverlayHandle<PillOverlayState>) {
+        self.pill_overlay = Some(handle);
+    }
+
+    pub fn sync_pill_theme(&self, theme: ThemeTokens) {
+        if let Some(pill) = &self.pill_overlay {
+            pill.update(move |p, _| p.theme = theme);
+        }
+    }
+
+    pub fn show_pill(&self, theme: ThemeTokens, wave: (f32, f32, f32, f32), bands: [f32; 4]) {
+        if let Some(pill) = &self.pill_overlay {
+            let (energy, aggression, centroid, phase) = wave;
+            pill.update(move |p, _| {
+                p.theme = theme;
+                p.elapsed_secs = 0;
+                p.energy = energy;
+                p.aggression = aggression;
+                p.centroid = centroid;
+                p.phase = phase;
+                p.bands = bands;
+                p.reset_hover();
+            });
+            pill.fade_in(Duration::from_millis(110));
+        }
+    }
+
+    pub fn hide_pill(&self) {
+        if let Some(pill) = &self.pill_overlay {
+            pill.update(|p, _| p.reset_hover());
+            pill.fade_out(Duration::from_millis(110));
+        }
+    }
+
+    pub fn sync_pill_live(&self, wave: (f32, f32, f32, f32), bands: [f32; 4]) {
+        if let Some(pill) = &self.pill_overlay {
+            let elapsed_secs = self.elapsed_secs();
+            let (energy, aggression, centroid, phase) = wave;
+            pill.update_if(move |p, _| {
+                p.elapsed_secs = elapsed_secs;
+                p.energy = energy;
+                p.aggression = aggression;
+                p.centroid = centroid;
+                p.phase = phase;
+                p.bands = bands;
+                true
+            });
+        }
+    }
+    /// Collects newly committed utterances incrementally so ring eviction never drops long sessions.
+    pub fn observe(&mut self, snap: &TranscriptSnapshot) {
+        for rec in &snap.committed {
+            if rec.id <= self.last_collected_id {
+                continue;
+            }
+            self.last_collected_id = rec.id;
+            let trimmed = rec.text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(pending) = self
+                .pending
+                .iter_mut()
+                .find(|p| p.session_id == rec.session_id)
+            {
+                pending.chunks.push(trimmed.to_string());
+                pending.model_label.clone_from(&rec.model_label);
+            } else if let Some(active) = self
+                .active
+                .as_mut()
+                .filter(|a| a.session_id == rec.session_id)
+            {
+                active.chunks.push(trimmed.to_string());
+                active.model_label.clone_from(&rec.model_label);
+            }
+        }
+    }
+
+    /// Marks the start of a new dictation session, preserving any earlier pending finalizations.
+    pub fn begin(&mut self, session_id: u64, requires_worker_ack: bool, snap: &TranscriptSnapshot) {
+        self.observe(snap);
+        self.last_status_notice = None;
+        self.active = Some(ActiveDictation {
+            session_id,
+            requires_worker_ack,
+            started_at: Instant::now(),
+            chunks: Vec::new(),
+            model_label: String::new(),
+        });
+    }
+
+    /// Cancels the active dictation session without disturbing earlier finalizing sessions.
+    pub fn cancel(&mut self) {
+        self.active = None;
+        self.last_status_notice = None;
+    }
+
+    /// Moves the active dictation session onto the finalization queue and returns its ID.
+    pub fn request_finalize(&mut self, snap: &TranscriptSnapshot) -> Option<u64> {
+        self.observe(snap);
+        let active = self.active.take()?;
+        let session_id = active.session_id;
+        self.pending.push_back(PendingDictation {
+            session_id: active.session_id,
+            requires_worker_ack: active.requires_worker_ack,
+            started_at: active.started_at,
+            stop_requested_at: Instant::now(),
+            chunks: active.chunks,
+            model_label: active.model_label,
+            slow_notice_sent: false,
+        });
+        Some(session_id)
+    }
+
+    /// Returns `true` while any stopped session is waiting for worker finalization.
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Elapsed active seconds for the pill timer (`0` when inactive).
+    pub fn elapsed_secs(&self) -> u64 {
+        self.active
+            .as_ref()
+            .map_or(0, |active| active.started_at.elapsed().as_secs())
+    }
+
+    /// Checks whether the oldest pending dictation finished flushing and collects its text.
+    pub fn poll_finalize(&mut self, snap: &TranscriptSnapshot) -> FinalizeReady {
+        self.observe(snap);
+        while let Some(front) = self.pending.front() {
+            let acked = !front.requires_worker_ack || snap.flush_ack_seq >= front.session_id;
+            if !acked {
+                if !front.slow_notice_sent
+                    && front.stop_requested_at.elapsed() >= FINALIZE_SLOW_NOTICE_AFTER
+                    && let Some(front_mut) = self.pending.front_mut()
+                {
+                    front_mut.slow_notice_sent = true;
+                    return FinalizeReady::Delayed;
+                }
+                return FinalizeReady::Wait;
+            }
+
+            let Some(done) = self.pending.pop_front() else {
+                break;
+            };
+            let duration_secs = done
+                .stop_requested_at
+                .saturating_duration_since(done.started_at)
+                .as_secs();
+            let text = done.chunks.join(" ");
+            if text.is_empty() {
+                if self.pending.is_empty()
+                    && self.last_status_notice.as_deref() == Some("Still transcribing speech…")
+                {
+                    self.last_status_notice = None;
+                }
+                continue;
+            }
+
+            let entry = DictationEntry {
+                text,
+                duration_secs,
+                model_label: done.model_label,
+            };
+            self.recent_entries.insert(0, entry.clone());
+            if self.recent_entries.len() > MAX_HISTORY_ENTRIES {
+                self.recent_entries.truncate(MAX_HISTORY_ENTRIES);
+            }
+            return FinalizeReady::Ready(entry);
+        }
+        FinalizeReady::Empty
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use koto_asr::UtteranceRecord;
+
+    fn make_rec(id: u64, session_id: u64, text: &str) -> UtteranceRecord {
+        UtteranceRecord {
+            id,
+            session_id,
+            text: text.into(),
+            model_label: "ultra".into(),
+            duration_ms: 800,
+            created_epoch_ms: id,
+        }
+    }
+
+    #[test]
+    fn finalize_waits_for_worker_ack_seq_and_collects_matching_session() {
+        let mut session = DictationSession::default();
+        let initial = TranscriptSnapshot {
+            committed: vec![make_rec(1, 0, "old")],
+            ..TranscriptSnapshot::default()
+        };
+
+        session.begin(1, true, &initial);
+
+        let mut after_stop = initial.clone();
+        after_stop.is_speaking = false;
+        assert_eq!(session.request_finalize(&after_stop), Some(1));
+        assert_eq!(session.poll_finalize(&after_stop), FinalizeReady::Wait);
+
+        after_stop.committed.push(make_rec(2, 1, "Hello world."));
+        after_stop.committed.push(make_rec(3, 1, "Testing paste."));
+        after_stop.flush_ack_seq = 1;
+
+        match session.poll_finalize(&after_stop) {
+            FinalizeReady::Ready(entry) => {
+                assert_eq!(entry.text, "Hello world. Testing paste.");
+            }
+            other => panic!("expected Ready, got {other:?}"),
+        }
+        assert_eq!(session.recent_entries.len(), 1);
+    }
+
+    #[test]
+    fn overlapping_sessions_preserve_both_and_long_sessions_survive_eviction() {
+        let mut session = DictationSession::default();
+        let mut snap = TranscriptSnapshot::default();
+
+        session.begin(1, true, &snap);
+        for id in 1..=70u64 {
+            snap.committed.push(make_rec(id, 1, &format!("u{id}")));
+            if snap.committed.len() > 64 {
+                snap.committed.remove(0);
+            }
+            session.observe(&snap);
+        }
+
+        assert_eq!(session.request_finalize(&snap), Some(1));
+        session.begin(2, true, &snap);
+        snap.committed.push(make_rec(71, 2, "Second session."));
+        assert_eq!(session.request_finalize(&snap), Some(2));
+
+        // Still waiting for session 1's worker ack.
+        assert_eq!(session.poll_finalize(&snap), FinalizeReady::Wait);
+
+        // Acknowledge session 1; its 70 incrementally collected utterances stay intact.
+        snap.flush_ack_seq = 1;
+        match session.poll_finalize(&snap) {
+            FinalizeReady::Ready(entry) => {
+                assert!(entry.text.starts_with("u1 u2 "));
+                assert!(entry.text.ends_with(" u69 u70"));
+            }
+            other => panic!("expected Ready for session 1, got {other:?}"),
+        }
+
+        // Session 2 waits cleanly until ack seq reaches 2.
+        assert_eq!(session.poll_finalize(&snap), FinalizeReady::Wait);
+        snap.flush_ack_seq = 2;
+        match session.poll_finalize(&snap) {
+            FinalizeReady::Ready(entry) => assert_eq!(entry.text, "Second session."),
+            other => panic!("expected Ready for session 2, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn slow_finalize_emits_delayed_once_without_discarding_pending_session() {
+        let mut session = DictationSession::default();
+        let mut snap = TranscriptSnapshot::default();
+        session.begin(1, true, &snap);
+        assert_eq!(session.request_finalize(&snap), Some(1));
+        if let Some(front) = session.pending.front_mut() {
+            front.stop_requested_at =
+                Instant::now() - FINALIZE_SLOW_NOTICE_AFTER - Duration::from_millis(50);
+        }
+
+        assert_eq!(session.poll_finalize(&snap), FinalizeReady::Delayed);
+        assert_eq!(session.poll_finalize(&snap), FinalizeReady::Wait);
+        assert!(session.has_pending());
+
+        snap.committed.push(make_rec(1, 1, "Slow final text."));
+        snap.flush_ack_seq = 1;
+        match session.poll_finalize(&snap) {
+            FinalizeReady::Ready(entry) => assert_eq!(entry.text, "Slow final text."),
+            other => panic!("expected recoverable Ready after Delayed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cancel_suppresses_finalization_and_history() {
+        let mut session = DictationSession::default();
+        let mut snap = TranscriptSnapshot::default();
+        session.begin(1, true, &snap);
+        session.cancel();
+        assert_eq!(session.request_finalize(&snap), None);
+        snap.committed.push(make_rec(1, 1, "should discard"));
+        snap.flush_ack_seq = 1;
+        assert_eq!(session.poll_finalize(&snap), FinalizeReady::Empty);
+        assert!(session.recent_entries.is_empty());
+    }
+}

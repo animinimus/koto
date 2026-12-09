@@ -1,7 +1,7 @@
-use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, El, TextStyle, Transition, Tx, col, el, icon, row, text};
 
 use crate::app_state::{ActivePanel, KotoState};
-use crate::assets::{CLOCK_01, MIC_01, MIC_OFF_01, SETTINGS_02};
+use crate::assets::{CANCEL_01, CLOCK_01, MIC_01, MIC_OFF_01, SETTINGS_02};
 use crate::theme::ThemeTokens;
 
 fn dock_icon_button(
@@ -25,6 +25,7 @@ fn dock_icon_button(
         .focusable(true)
         .size(34.0, 34.0)
         .radius(9.0)
+        .transition(Transition::none())
         .center()
         .fill(if active {
             theme.accent_soft
@@ -43,12 +44,27 @@ pub fn render(s: &KotoState) -> El {
     let mic_active = s.shared.is_listening && !s.shared.mic_unavailable;
     let mic_icon = if mic_active { &MIC_01 } else { &MIC_OFF_01 };
 
+    let status_active = !s.shared.is_listening
+        && (s.dictation.has_pending() || s.dictation.last_status_notice.is_some());
     let hint_text = if s.shared.mic_unavailable {
-        "No microphone detected"
+        "No microphone detected".to_string()
+    } else if s.dictation.has_pending() {
+        s.dictation
+            .last_status_notice
+            .clone()
+            .unwrap_or_else(|| "Finalizing speech…".to_string())
     } else if !s.shared.is_listening {
-        "Space to listen"
+        s.dictation
+            .last_status_notice
+            .clone()
+            .unwrap_or_else(|| s.app_settings.hotkey_hint())
     } else {
-        ""
+        "Esc to cancel".to_string()
+    };
+    let hint_color = if status_active {
+        theme.text_muted
+    } else {
+        theme.text_dim
     };
 
     let top_highlight = el()
@@ -57,11 +73,16 @@ pub fn render(s: &KotoState) -> El {
         .h(1.0)
         .fill(theme.glass_highlight);
 
-    let capsule = row()
-        .key("bottom-dock-capsule")
+    let mut capsule = row()
+        .key(if mic_active {
+            "bottom-dock-capsule-live"
+        } else {
+            "bottom-dock-capsule"
+        })
         .px(10.0)
         .py(6.0)
         .radius(14.0)
+        .transition(Transition::none())
         .backdrop_blur(16.0)
         .fill(theme.bg_blurred_glass)
         .border(1.0, theme.border_strong)
@@ -88,21 +109,31 @@ pub fn render(s: &KotoState) -> El {
             mic_active,
             theme,
             |s, _| s.toggle_listening(),
-        ))
-        .child(dock_icon_button(
-            "dock-settings",
-            "Settings",
-            &SETTINGS_02,
-            s.active_panel == ActivePanel::Settings,
-            theme,
-            |s, _| s.toggle_settings(),
         ));
+    if mic_active {
+        capsule = capsule.child(dock_icon_button(
+            "dock-cancel",
+            "Cancel dictation",
+            &CANCEL_01,
+            false,
+            theme,
+            |s, _| s.cancel_dictation(),
+        ));
+    }
+    capsule = capsule.child(dock_icon_button(
+        "dock-settings",
+        "Settings",
+        &SETTINGS_02,
+        s.active_panel == ActivePanel::Settings,
+        theme,
+        |s, _| s.toggle_settings(),
+    ));
 
     let hint = el().key("dock-hint-slot").h(16.0).center().child(
         text(hint_text)
             .key("dock-hint")
             .font(TextStyle::new(11.5, 450.0))
-            .color(theme.text_dim),
+            .color(hint_color),
     );
 
     col()

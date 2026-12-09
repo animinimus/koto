@@ -50,8 +50,11 @@ pub fn floating_card_overlay(
         .role("dialog")
         .label(title)
         .modal(true, KotoState::close_panel)
-        .on_key_preview(|s: &mut KotoState, ev, _| {
-            if ev.mods == Mods::default() && matches!(&ev.key, Key::Text(t) if t == " ") {
+        .on_key_preview(move |s: &mut KotoState, ev, tx| {
+            if ev.mods == Mods::default()
+                && matches!(&ev.key, Key::Text(t) if t == " ")
+                && tx.focused().is_none_or(|k| k == card_key)
+            {
                 s.handle_space_key_down();
                 true
             } else {
