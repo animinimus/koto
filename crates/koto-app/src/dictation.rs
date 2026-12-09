@@ -82,7 +82,7 @@ impl DictationSession {
                 p.aggression = aggression;
                 p.centroid = centroid;
                 p.phase = phase;
-                !p.is_any_hovered()
+                true
             });
         }
     }

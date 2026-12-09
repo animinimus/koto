@@ -125,19 +125,29 @@ fn mix_color(a: Color, b: Color, t: f32) -> Color {
     }
 }
 
-fn recording_dot(t: &ThemeTokens) -> El {
-    let red = if t.dark {
+fn recording_dot(t: &ThemeTokens, phase: f32) -> El {
+    let pulse = ((phase * 2.6).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+    let base_red = if t.dark {
         srgb_hex(0xF05252, 1.0)
     } else {
         srgb_hex(0xDC3535, 1.0)
     };
-    let halo = red.alpha(if t.dark { 0.24 } else { 0.18 });
-    el().w(14.0)
-        .h(14.0)
-        .radius(999.0)
-        .center()
-        .fill(halo)
-        .child(el().w(7.5).h(7.5).radius(999.0).fill(red))
+    let dot_color = base_red.alpha(0.76 + 0.24 * pulse);
+    let halo_color = base_red.alpha(if t.dark {
+        0.12 + 0.22 * pulse
+    } else {
+        0.10 + 0.18 * pulse
+    });
+    let halo_size = 11.5 + 3.5 * pulse;
+
+    el().w(15.0).h(15.0).center().child(
+        el().w(halo_size)
+            .h(halo_size)
+            .radius(999.0)
+            .center()
+            .fill(halo_color)
+            .child(el().w(7.5).h(7.5).radius(999.0).fill(dot_color)),
+    )
 }
 
 fn sample_chladni_color(centroid: f32, t: &ThemeTokens) -> Color {
@@ -203,16 +213,23 @@ fn bayer_mini_wave(s: &PillOverlayState) -> El {
     container
 }
 
-fn tabular_timer(timer_str: String, color: Color) -> El {
-    el().w(36.0).center_y().child(
-        text(timer_str)
-            .key("pill-timer")
-            .font(TextStyle {
-                features: "'tnum' 1",
-                ..TextStyle::new(12.5, 500.0)
-            })
-            .color(color),
-    )
+fn timer_with_dot(t: &ThemeTokens, phase: f32, timer_str: String) -> El {
+    row()
+        .w(54.0)
+        .center_y()
+        .gap(5.0)
+        .child(recording_dot(t, phase))
+        .child(
+            el().w(34.0).center_y().child(
+                text(timer_str)
+                    .key("pill-timer")
+                    .font(TextStyle {
+                        features: "'tnum' 1",
+                        ..TextStyle::new(12.5, 500.0)
+                    })
+                    .color(t.text_primary),
+            ),
+        )
 }
 
 pub fn view(s: &PillOverlayState, _: &mut Cx<PillOverlayState>) -> El {
@@ -246,15 +263,8 @@ pub fn view(s: &PillOverlayState, _: &mut Cx<PillOverlayState>) -> El {
             .pl(17.0)
             .pr(18.0)
             .center_y()
-            .gap(10.0)
-            .child(
-                row()
-                    .w(57.0)
-                    .center_y()
-                    .gap(7.0)
-                    .child(recording_dot(t))
-                    .child(tabular_timer(timer_str, t.text_primary)),
-            )
+            .gap(12.0)
+            .child(timer_with_dot(t, s.phase, timer_str))
             .child(bayer_mini_wave(s))
     } else {
         let cancel_bg = if s.cancel_hovered {
@@ -331,11 +341,9 @@ pub fn view(s: &PillOverlayState, _: &mut Cx<PillOverlayState>) -> El {
             .on_hover_change(|s: &mut PillOverlayState, over, _| s.end_hovered = over)
             .on_press(|s: &mut PillOverlayState| s.trigger_end())
             .child(
-                row().center_y().gap(6.0).child(recording_dot(t)).child(
-                    text("Click to end")
-                        .font(TextStyle::new(12.0, 500.0))
-                        .color(end_fg),
-                ),
+                text("Click to end")
+                    .font(TextStyle::new(12.0, 500.0))
+                    .color(end_fg),
             );
 
         row()
@@ -344,9 +352,9 @@ pub fn view(s: &PillOverlayState, _: &mut Cx<PillOverlayState>) -> El {
             .h_full()
             .px(5.0)
             .center_y()
-            .gap(8.0)
+            .gap(7.0)
             .child(cancel_circle)
-            .child(tabular_timer(timer_str, t.text_primary))
+            .child(timer_with_dot(t, s.phase, timer_str))
             .child(end_pill)
     };
 
