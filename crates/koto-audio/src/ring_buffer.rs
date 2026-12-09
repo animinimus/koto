@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Fixed-capacity circular buffer holding the most recent `capacity` 16 kHz mono samples
 /// so speech onset never clips the first syllable.
@@ -111,9 +112,11 @@ impl AudioFrameRing {
         }
     }
 
-    /// Resets buffered audio and records the active stream's sample rate.
+    /// Updates the stream sample rate and clears buffered audio only if the rate changed.
     pub fn reset_with_sample_rate(&self, sample_rate: u32) {
-        if let Ok(mut guard) = self.inner.lock() {
+        if let Ok(mut guard) = self.inner.lock()
+            && guard.sample_rate != sample_rate
+        {
             guard.read_pos = 0;
             guard.write_pos = 0;
             guard.len = 0;
@@ -131,6 +134,22 @@ impl AudioFrameRing {
     }
 
     /// Non-blocking, allocation-free write for the `cpal` audio callback.
+    /// Re-checks `active` under the ring lock so `cancel_and_discard` cannot race with an
+    /// in-flight callback, and drops oldest samples if the consumer falls behind.
+    pub fn try_push_if_active(&self, samples: &[f32], active: &AtomicBool) {
+        if samples.is_empty() {
+            return;
+        }
+        let Ok(mut g) = self.inner.try_lock() else {
+            return;
+        };
+        if !active.load(Ordering::Acquire) {
+            return;
+        }
+        Self::push_locked(&mut g, samples);
+    }
+
+    /// Non-blocking, allocation-free write for the `cpal` audio callback.
     /// Drops oldest samples if the consumer falls behind.
     pub fn try_push_from_callback(&self, samples: &[f32]) {
         if samples.is_empty() {
@@ -139,6 +158,10 @@ impl AudioFrameRing {
         let Ok(mut g) = self.inner.try_lock() else {
             return;
         };
+        Self::push_locked(&mut g, samples);
+    }
+
+    fn push_locked(g: &mut AudioRingInner, samples: &[f32]) {
         let cap = g.buf.len();
         if samples.len() >= cap {
             let tail = &samples[samples.len() - cap..];
@@ -219,5 +242,37 @@ mod tests {
         assert_eq!(out.len(), 4096);
         assert_eq!(out[0], 904.0);
         assert_eq!(out[4095], 4999.0);
+    }
+
+    #[test]
+    fn reset_with_same_sample_rate_preserves_unread_tail() {
+        let ring = AudioFrameRing::new(4096, 48_000);
+        ring.try_push_from_callback(&[1.0, 2.0, 3.0]);
+        ring.reset_with_sample_rate(48_000);
+
+        let mut out = Vec::new();
+        assert_eq!(ring.drain_into(&mut out), 48_000);
+        assert_eq!(out, vec![1.0, 2.0, 3.0]);
+
+        ring.try_push_from_callback(&[4.0, 5.0]);
+        ring.reset_with_sample_rate(16_000);
+        assert_eq!(ring.drain_into(&mut out), 16_000);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn try_push_if_active_skips_when_inactive() {
+        let ring = AudioFrameRing::new(4096, 48_000);
+        let active = AtomicBool::new(false);
+        ring.try_push_if_active(&[1.0, 2.0], &active);
+
+        let mut out = Vec::new();
+        ring.drain_into(&mut out);
+        assert!(out.is_empty());
+
+        active.store(true, Ordering::Release);
+        ring.try_push_if_active(&[3.0, 4.0], &active);
+        ring.drain_into(&mut out);
+        assert_eq!(out, vec![3.0, 4.0]);
     }
 }

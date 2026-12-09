@@ -307,6 +307,7 @@ fn run_audio_worker(
                     snap.selected_device_id = state.selected_device_id.clone();
                 }
                 state.active_stream = None;
+                shared.frame_ring.clear();
                 state.last_device_name = resolve_device_label(state.selected_device_id.as_deref());
                 state.sync_stream(&shared);
             }

@@ -179,7 +179,9 @@ where
     // Only buffer raw PCM for VAD/ASR while actively dictating; ambient visualizer monitoring
     // reads spectral telemetry without recording speech.
     if shared.recording_active.load(Ordering::Acquire) {
-        shared.frame_ring.try_push_from_callback(&scratch);
+        shared
+            .frame_ring
+            .try_push_if_active(&scratch, &shared.recording_active);
     }
 
     let telemetry = if let Ok(mut analyzer) = shared.analyzer.try_lock() {
