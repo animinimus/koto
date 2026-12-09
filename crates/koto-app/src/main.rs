@@ -73,6 +73,7 @@ fn on_key_up_capture(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {
 }
 
 fn on_window_focus(s: &mut KotoState, focused: bool, _: &mut Tx) {
+    s.window_focused = focused;
     if !focused {
         s.release_space_push_to_talk_on_blur();
     }

@@ -53,6 +53,7 @@ pub struct DictationSession {
     active: Option<ActiveDictation>,
     pending: VecDeque<PendingDictation>,
     last_collected_id: u64,
+    pub copy_in_flight: bool,
     pub recent_entries: Vec<DictationEntry>,
     pub last_status_notice: Option<String>,
     pub pill_overlay: Option<OverlayHandle<PillOverlayState>>,

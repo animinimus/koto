@@ -43,7 +43,10 @@ impl AppSettings {
     /// Returns a validated Rune accelerator string, falling back to [`DEFAULT_HOTKEY`].
     pub fn validated_hotkey(&self) -> String {
         let trimmed = self.hotkey.trim();
-        if !trimmed.is_empty() && trimmed.parse::<Shortcut>().is_ok() {
+        if !trimmed.is_empty()
+            && let Ok(shortcut) = trimmed.parse::<Shortcut>()
+            && shortcut.require_modifier().is_ok()
+        {
             trimmed.to_string()
         } else {
             DEFAULT_HOTKEY.to_string()
@@ -166,6 +169,12 @@ mod tests {
             ..AppSettings::default()
         };
         assert_eq!(broken.validated_hotkey(), DEFAULT_HOTKEY);
+
+        let bare = AppSettings {
+            hotkey: "space".to_string(),
+            ..AppSettings::default()
+        };
+        assert_eq!(bare.validated_hotkey(), DEFAULT_HOTKEY);
     }
 
     #[test]
