@@ -185,7 +185,10 @@ impl AudioEngine {
     /// Stops listening immediately and discards unread buffered audio so nothing leaks into a new session.
     pub fn cancel_and_discard(&self) {
         let cancel_epoch = transition_recording_epoch(&self.inner.shared.recording_epoch, false);
-        self.inner.shared.frame_ring.clear();
+        self.inner
+            .shared
+            .frame_ring
+            .clear_if_epoch(&self.inner.shared.recording_epoch, cancel_epoch);
         let _ = self.inner.cmd_tx.send(AudioCommand::Cancel(cancel_epoch));
     }
 
@@ -328,9 +331,9 @@ fn run_audio_worker(
             AudioCommand::Cancel(cancel_epoch) => {
                 state.wants_listening = false;
                 state.sync_stream(&shared, &cmd_tx);
-                if shared.recording_epoch.load(Ordering::Acquire) == cancel_epoch {
-                    shared.frame_ring.clear();
-                }
+                shared
+                    .frame_ring
+                    .clear_if_epoch(&shared.recording_epoch, cancel_epoch);
             }
             AudioCommand::SetMonitoring(monitoring) => {
                 state.wants_monitoring = monitoring;

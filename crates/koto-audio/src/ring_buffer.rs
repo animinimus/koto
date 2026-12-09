@@ -133,6 +133,17 @@ impl AudioFrameRing {
         }
     }
 
+    /// Drops unread buffered audio only when `epoch` still matches `expected_epoch`.
+    pub fn clear_if_epoch(&self, epoch: &AtomicU64, expected_epoch: u64) {
+        if let Ok(mut guard) = self.inner.lock()
+            && epoch.load(Ordering::Acquire) == expected_epoch
+        {
+            guard.read_pos = 0;
+            guard.write_pos = 0;
+            guard.len = 0;
+        }
+    }
+
     /// Non-blocking, allocation-free write for the `cpal` audio callback.
     /// Re-checks that `epoch` still matches `expected_epoch` under the ring lock so
     /// ambient or canceled callbacks cannot leak samples into a different recording epoch.
@@ -273,5 +284,24 @@ mod tests {
         ring.try_push_for_epoch(&[3.0, 4.0], &epoch, 3);
         ring.drain_into(&mut out);
         assert_eq!(out, vec![3.0, 4.0]);
+    }
+
+    #[test]
+    fn clear_if_epoch_preserves_newer_epoch_audio() {
+        let ring = AudioFrameRing::new(4096, 48_000);
+        let epoch = AtomicU64::new(3);
+        ring.try_push_for_epoch(&[1.0, 2.0], &epoch, 3);
+
+        // Stale cancel epoch must not drop samples from a newer active recording.
+        ring.clear_if_epoch(&epoch, 2);
+        let mut out = Vec::new();
+        ring.drain_into(&mut out);
+        assert_eq!(out, vec![1.0, 2.0]);
+
+        ring.try_push_for_epoch(&[5.0, 6.0], &epoch, 3);
+        epoch.store(4, Ordering::Release);
+        ring.clear_if_epoch(&epoch, 4);
+        ring.drain_into(&mut out);
+        assert!(out.is_empty());
     }
 }
