@@ -1,10 +1,14 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::Sender;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, Sample, SampleFormat, Stream, StreamConfig};
 
-use crate::{AudioShared, InputDeviceInfo, MicStatus, SpectralAnalyzer, set_status};
+use crate::{
+    AudioCommand, AudioShared, InputDeviceInfo, SpectralAnalyzer, is_recording_epoch_active,
+    set_stream_unavailable,
+};
 
 pub(crate) fn enumerate_input_devices() -> Vec<InputDeviceInfo> {
     let host = cpal::default_host();
@@ -41,6 +45,13 @@ pub(crate) fn enumerate_input_devices() -> Vec<InputDeviceInfo> {
     list
 }
 
+pub(crate) fn default_input_device_id() -> Option<String> {
+    cpal::default_host()
+        .default_input_device()
+        .and_then(|dev| dev.id().ok())
+        .map(|id| id.to_string())
+}
+
 pub(crate) fn resolve_device_label(device_id: Option<&str>) -> String {
     let host = cpal::default_host();
     let target = match device_id {
@@ -57,8 +68,9 @@ pub(crate) fn resolve_device_label(device_id: Option<&str>) -> String {
 
 pub(crate) fn open_input_device(
     shared: &Arc<AudioShared>,
+    cmd_tx: &Sender<AudioCommand>,
     device_id: Option<&str>,
-) -> Result<(Stream, String, u32), String> {
+) -> Result<(Stream, String, u32, Option<String>), String> {
     let host = cpal::default_host();
     let device = match device_id {
         Some(wanted_id) => host
@@ -71,6 +83,7 @@ pub(crate) fn open_input_device(
             .ok_or_else(|| "No input microphone detected".to_string())?,
     };
 
+    let resolved_device_id = device.id().ok().map(|id| id.to_string());
     let device_name = device
         .description()
         .map(|desc| desc.name().to_string())
@@ -92,15 +105,13 @@ pub(crate) fn open_input_device(
     shared.stream_failed.store(false, Ordering::Release);
 
     let err_shared = Arc::clone(shared);
+    let err_tx = cmd_tx.clone();
     let err_fn = move |err: cpal::Error| match err.kind() {
         // Transient buffer glitches or auto-reroutes keep the stream alive; do not mark mic dead.
         ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged => {}
         _ => {
-            err_shared.stream_failed.store(true, Ordering::Release);
-            set_status(
-                &err_shared,
-                MicStatus::Unavailable(format!("Microphone stream error: {err}")),
-            );
+            set_stream_unavailable(&err_shared, format!("Microphone stream error: {err}"));
+            let _ = err_tx.send(AudioCommand::RecoverInvalidated);
         }
     };
 
@@ -129,7 +140,7 @@ pub(crate) fn open_input_device(
         .play()
         .map_err(|e| format!("Failed to start microphone stream: {e}"))?;
 
-    Ok((stream, device_name, sample_rate))
+    Ok((stream, device_name, sample_rate, resolved_device_id))
 }
 
 fn build_typed_stream<T>(
@@ -158,6 +169,7 @@ where
     T: Sample,
     f32: FromSample<T>,
 {
+    let entry_epoch = shared.recording_epoch.load(Ordering::Acquire);
     let Ok(mut scratch) = shared.mono_scratch.try_lock() else {
         return;
     };
@@ -176,12 +188,11 @@ where
         }
     }
 
-    // Only buffer raw PCM for VAD/ASR while actively dictating; ambient visualizer monitoring
-    // reads spectral telemetry without recording speech.
-    if shared.recording_active.load(Ordering::Acquire) {
+    // Only buffer raw PCM when recording was active at callback entry and remains in the same epoch.
+    if is_recording_epoch_active(entry_epoch) {
         shared
             .frame_ring
-            .try_push_if_active(&scratch, &shared.recording_active);
+            .try_push_for_epoch(&scratch, &shared.recording_epoch, entry_epoch);
     }
 
     let telemetry = if let Ok(mut analyzer) = shared.analyzer.try_lock() {
@@ -202,7 +213,7 @@ mod tests {
     use super::*;
     use crate::{AudioFrameRing, AudioSnapshot, SpectralAnalyzer};
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
 
     fn test_shared(recording_active: bool) -> AudioShared {
         AudioShared {
@@ -210,7 +221,7 @@ mod tests {
             analyzer: Mutex::new(SpectralAnalyzer::new(48_000)),
             mono_scratch: Mutex::new(Vec::with_capacity(2048)),
             frame_ring: AudioFrameRing::new(48_000, 48_000),
-            recording_active: AtomicBool::new(recording_active),
+            recording_epoch: AtomicU64::new(u64::from(recording_active)),
             stream_failed: AtomicBool::new(false),
         }
     }
@@ -239,7 +250,7 @@ mod tests {
         );
         drop(snap);
 
-        shared.recording_active.store(true, Ordering::Release);
+        shared.recording_epoch.store(3, Ordering::Release);
         process_interleaved(&wave, 1, &shared);
         shared.frame_ring.drain_into(&mut drained);
         assert_eq!(drained.len(), 2048);

@@ -1,5 +1,5 @@
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Fixed-capacity circular buffer holding the most recent `capacity` 16 kHz mono samples
 /// so speech onset never clips the first syllable.
@@ -134,16 +134,16 @@ impl AudioFrameRing {
     }
 
     /// Non-blocking, allocation-free write for the `cpal` audio callback.
-    /// Re-checks `active` under the ring lock so `cancel_and_discard` cannot race with an
-    /// in-flight callback, and drops oldest samples if the consumer falls behind.
-    pub fn try_push_if_active(&self, samples: &[f32], active: &AtomicBool) {
+    /// Re-checks that `epoch` still matches `expected_epoch` under the ring lock so
+    /// ambient or canceled callbacks cannot leak samples into a different recording epoch.
+    pub fn try_push_for_epoch(&self, samples: &[f32], epoch: &AtomicU64, expected_epoch: u64) {
         if samples.is_empty() {
             return;
         }
         let Ok(mut g) = self.inner.try_lock() else {
             return;
         };
-        if !active.load(Ordering::Acquire) {
+        if epoch.load(Ordering::Acquire) != expected_epoch {
             return;
         }
         Self::push_locked(&mut g, samples);
@@ -261,17 +261,16 @@ mod tests {
     }
 
     #[test]
-    fn try_push_if_active_skips_when_inactive() {
+    fn try_push_for_epoch_rejects_mismatched_epoch() {
         let ring = AudioFrameRing::new(4096, 48_000);
-        let active = AtomicBool::new(false);
-        ring.try_push_if_active(&[1.0, 2.0], &active);
+        let epoch = AtomicU64::new(3);
+        ring.try_push_for_epoch(&[1.0, 2.0], &epoch, 1);
 
         let mut out = Vec::new();
         ring.drain_into(&mut out);
         assert!(out.is_empty());
 
-        active.store(true, Ordering::Release);
-        ring.try_push_if_active(&[3.0, 4.0], &active);
+        ring.try_push_for_epoch(&[3.0, 4.0], &epoch, 3);
         ring.drain_into(&mut out);
         assert_eq!(out, vec![3.0, 4.0]);
     }

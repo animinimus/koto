@@ -87,7 +87,7 @@ impl KotoState {
             last_poll_t: None,
             last_envelope: 0.0,
             dragging_canvas: false,
-            window_visible: true,
+            window_visible: false,
             space_ptt_held: false,
             window_focused: false,
             dictation: DictationSession::default(),

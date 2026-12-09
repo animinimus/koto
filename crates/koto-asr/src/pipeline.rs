@@ -264,7 +264,6 @@ pub(crate) fn run_asr_worker(
         }
 
         let mic_listening = matches!(audio.snapshot().status, MicStatus::Listening { .. });
-        let sample_rate = audio.drain_raw_samples(&mut raw_scratch);
 
         if !mic_listening {
             if vad.is_speaking() {
@@ -272,6 +271,7 @@ pub(crate) fn run_asr_worker(
             }
         } else {
             was_listening = true;
+            let sample_rate = audio.drain_raw_samples(&mut raw_scratch);
             if !raw_scratch.is_empty() {
                 if resampler.input_rate() != sample_rate {
                     let _ = resampler.set_input_rate(sample_rate);
