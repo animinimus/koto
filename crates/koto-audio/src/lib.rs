@@ -1,16 +1,20 @@
 mod analyzer;
+mod capture;
 mod resampler;
 mod ring_buffer;
 mod vad;
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{ErrorKind, FromSample, Sample, SampleFormat, Stream, StreamConfig};
+use cpal::Stream;
 
 pub use analyzer::{AudioTelemetry, FFT_SIZE, HOP_SIZE, SpectralAnalyzer};
+use capture::{
+    default_input_device_id, enumerate_input_devices, open_input_device, resolve_device_label,
+};
 pub use resampler::{MonoResampler16k, TARGET_SAMPLE_RATE};
 pub use ring_buffer::{AudioFrameRing, PreRollRingBuffer};
 pub use vad::{
@@ -28,8 +32,13 @@ pub struct InputDeviceInfo {
 /// Current capture status of the microphone pipeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MicStatus {
-    /// Actively capturing and analyzing microphone audio.
+    /// Actively capturing and buffering microphone audio for dictation + visualization.
     Listening {
+        device_name: String,
+        sample_rate: u32,
+    },
+    /// Capturing live spectral telemetry for the visualizer only (no audio recorded/buffered).
+    Monitoring {
         device_name: String,
         sample_rate: u32,
     },
@@ -59,19 +68,42 @@ impl Default for AudioSnapshot {
     }
 }
 
-enum AudioCommand {
+pub(crate) enum AudioCommand {
     Start,
     Pause,
-    Cancel,
+    Cancel(u64),
+    SetMonitoring(bool),
     SelectDevice(Option<String>),
+    RecoverInvalidated(u64),
     Shutdown,
 }
 
-struct AudioShared {
-    snapshot: Mutex<AudioSnapshot>,
-    analyzer: Mutex<SpectralAnalyzer>,
-    mono_scratch: Mutex<Vec<f32>>,
-    frame_ring: AudioFrameRing,
+pub(crate) struct AudioShared {
+    pub(crate) snapshot: Mutex<AudioSnapshot>,
+    pub(crate) analyzer: Mutex<SpectralAnalyzer>,
+    pub(crate) mono_scratch: Mutex<Vec<f32>>,
+    pub(crate) frame_ring: AudioFrameRing,
+    pub(crate) recording_epoch: AtomicU64,
+    pub(crate) stream_gen: AtomicU64,
+    pub(crate) stream_failed: AtomicBool,
+}
+
+pub(crate) fn is_recording_epoch_active(epoch: u64) -> bool {
+    (epoch & 1) == 1
+}
+
+fn transition_recording_epoch(epoch: &AtomicU64, active: bool) -> u64 {
+    let mut next = u64::from(active);
+    let _ = epoch.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+        if active && is_recording_epoch_active(cur) {
+            next = cur;
+            return None;
+        }
+        let next_gen = (cur & !1).wrapping_add(2);
+        next = if active { next_gen | 1 } else { next_gen };
+        Some(next)
+    });
+    next
 }
 
 /// Thread-safe controller for real-time microphone capture and FFT telemetry.
@@ -97,13 +129,17 @@ impl AudioEngine {
             mono_scratch: Mutex::new(Vec::with_capacity(4096)),
             // ~4 seconds capacity at 48 kHz so ASR worker never misses frames under transient load.
             frame_ring: AudioFrameRing::new(48_000 * 4, 48_000),
+            recording_epoch: AtomicU64::new(u64::from(start_listening)),
+            stream_gen: AtomicU64::new(0),
+            stream_failed: AtomicBool::new(false),
         });
 
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let worker_shared = Arc::clone(&shared);
+        let worker_cmd_tx = cmd_tx.clone();
         let worker = thread::Builder::new()
             .name("koto-audio".to_string())
-            .spawn(move || run_audio_worker(worker_shared, cmd_rx, start_listening))
+            .spawn(move || run_audio_worker(worker_shared, worker_cmd_tx, cmd_rx, start_listening))
             .expect("failed to spawn koto-audio thread");
 
         if start_listening {
@@ -129,8 +165,9 @@ impl AudioEngine {
         Self::new(false)
     }
 
-    /// Toggles active microphone capture without tearing down the background worker.
+    /// Toggles active microphone recording/dictation without tearing down the background worker.
     pub fn set_listening(&self, listening: bool) {
+        transition_recording_epoch(&self.inner.shared.recording_epoch, listening);
         let cmd = if listening {
             AudioCommand::Start
         } else {
@@ -139,10 +176,22 @@ impl AudioEngine {
         let _ = self.inner.cmd_tx.send(cmd);
     }
 
+    /// Toggles ambient visualizer monitoring without recording audio into the ASR ring buffer.
+    pub fn set_monitoring(&self, monitoring: bool) {
+        let _ = self
+            .inner
+            .cmd_tx
+            .send(AudioCommand::SetMonitoring(monitoring));
+    }
+
     /// Stops listening immediately and discards unread buffered audio so nothing leaks into a new session.
     pub fn cancel_and_discard(&self) {
-        self.inner.shared.frame_ring.clear();
-        let _ = self.inner.cmd_tx.send(AudioCommand::Cancel);
+        let cancel_epoch = transition_recording_epoch(&self.inner.shared.recording_epoch, false);
+        self.inner
+            .shared
+            .frame_ring
+            .clear_if_epoch(&self.inner.shared.recording_epoch, cancel_epoch);
+        let _ = self.inner.cmd_tx.send(AudioCommand::Cancel(cancel_epoch));
     }
 
     /// Enumerates currently available input microphones (default device first).
@@ -185,90 +234,148 @@ impl Drop for AudioEngineInner {
     }
 }
 
-fn run_audio_worker(
-    shared: Arc<AudioShared>,
-    cmd_rx: mpsc::Receiver<AudioCommand>,
-    initial_listening: bool,
-) {
-    let mut active_stream: Option<Stream> = None;
-    let mut selected_device_id: Option<String> = None;
-    let mut last_device_name = "System Default".to_string();
-    let mut wants_listening = initial_listening;
+struct WorkerState {
+    active_stream: Option<Stream>,
+    active_device_id: Option<String>,
+    selected_device_id: Option<String>,
+    last_device_name: String,
+    last_sample_rate: u32,
+    wants_listening: bool,
+    wants_monitoring: bool,
+    recover_attempted: bool,
+    stream_gen: u64,
+}
 
-    while let Ok(cmd) = cmd_rx.recv() {
-        match cmd {
-            AudioCommand::Start => {
-                wants_listening = true;
-                if active_stream.is_some() {
-                    continue;
-                }
-                start_stream(
-                    &shared,
-                    selected_device_id.as_deref(),
-                    &mut active_stream,
-                    &mut last_device_name,
-                );
-            }
-            AudioCommand::Pause => {
-                wants_listening = false;
-                active_stream = None;
-                reset_paused_snapshot(&shared, &last_device_name);
-            }
-            AudioCommand::Cancel => {
-                wants_listening = false;
-                active_stream = None;
-                shared.frame_ring.clear();
-                reset_paused_snapshot(&shared, &last_device_name);
-            }
-            AudioCommand::SelectDevice(device_id) => {
-                selected_device_id = device_id;
-                if let Ok(mut snap) = shared.snapshot.lock() {
-                    snap.selected_device_id = selected_device_id.clone();
-                }
+impl WorkerState {
+    fn drop_active_stream(&mut self, shared: &AudioShared) {
+        self.stream_gen = self.stream_gen.wrapping_add(1);
+        shared.stream_gen.store(self.stream_gen, Ordering::Release);
+        self.active_stream = None;
+        self.active_device_id = None;
+    }
 
-                // Tear down the existing stream before opening the new device.
-                active_stream = None;
-                if wants_listening {
-                    start_stream(
-                        &shared,
-                        selected_device_id.as_deref(),
-                        &mut active_stream,
-                        &mut last_device_name,
-                    );
-                } else {
-                    last_device_name = resolve_device_label(selected_device_id.as_deref());
-                    reset_paused_snapshot(&shared, &last_device_name);
+    fn sync_stream(&mut self, shared: &Arc<AudioShared>, cmd_tx: &Sender<AudioCommand>) {
+        if !(self.wants_listening || self.wants_monitoring) {
+            self.drop_active_stream(shared);
+            reset_paused_snapshot(shared, &self.last_device_name);
+            return;
+        }
+
+        if self.active_stream.is_some() && shared.stream_failed.load(Ordering::Acquire) {
+            self.drop_active_stream(shared);
+        }
+
+        if self.active_stream.is_none() {
+            self.stream_gen = self.stream_gen.wrapping_add(1);
+            let next_gen = self.stream_gen;
+            shared.stream_gen.store(next_gen, Ordering::Release);
+            match open_input_device(shared, cmd_tx, self.selected_device_id.as_deref(), next_gen) {
+                Ok((stream, device_name, sample_rate, resolved_id)) => {
+                    self.last_device_name = device_name;
+                    self.last_sample_rate = sample_rate;
+                    self.active_device_id = resolved_id;
+                    self.active_stream = Some(stream);
+                }
+                Err(err) => {
+                    self.active_stream = None;
+                    self.active_device_id = None;
+                    set_status(shared, MicStatus::Unavailable(err));
+                    return;
                 }
             }
-            AudioCommand::Shutdown => {
-                drop(active_stream.take());
-                break;
+        }
+
+        let status = if self.wants_listening {
+            MicStatus::Listening {
+                device_name: self.last_device_name.clone(),
+                sample_rate: self.last_sample_rate,
             }
+        } else {
+            MicStatus::Monitoring {
+                device_name: self.last_device_name.clone(),
+                sample_rate: self.last_sample_rate,
+            }
+        };
+        if let Ok(mut snap) = shared.snapshot.lock()
+            && !shared.stream_failed.load(Ordering::Acquire)
+        {
+            snap.status = status;
         }
     }
 }
 
-fn start_stream(
-    shared: &Arc<AudioShared>,
-    device_id: Option<&str>,
-    active_stream: &mut Option<Stream>,
-    last_device_name: &mut String,
+fn run_audio_worker(
+    shared: Arc<AudioShared>,
+    cmd_tx: Sender<AudioCommand>,
+    cmd_rx: mpsc::Receiver<AudioCommand>,
+    initial_listening: bool,
 ) {
-    match open_input_device(shared, device_id) {
-        Ok((stream, device_name, sample_rate)) => {
-            *last_device_name = device_name.clone();
-            set_status(
-                shared,
-                MicStatus::Listening {
-                    device_name,
-                    sample_rate,
-                },
-            );
-            *active_stream = Some(stream);
-        }
-        Err(err) => {
-            *active_stream = None;
-            set_status(shared, MicStatus::Unavailable(err));
+    let mut state = WorkerState {
+        active_stream: None,
+        active_device_id: None,
+        selected_device_id: None,
+        last_device_name: "System Default".to_string(),
+        last_sample_rate: 48_000,
+        wants_listening: initial_listening,
+        wants_monitoring: false,
+        recover_attempted: false,
+        stream_gen: 0,
+    };
+
+    while let Ok(cmd) = cmd_rx.recv() {
+        match cmd {
+            AudioCommand::Start => {
+                state.wants_listening = true;
+                state.recover_attempted = false;
+                if state.selected_device_id.is_none()
+                    && state.active_stream.is_some()
+                    && default_input_device_id() != state.active_device_id
+                {
+                    state.drop_active_stream(&shared);
+                }
+                state.sync_stream(&shared, &cmd_tx);
+            }
+            AudioCommand::Pause => {
+                state.wants_listening = false;
+                state.sync_stream(&shared, &cmd_tx);
+            }
+            AudioCommand::Cancel(cancel_epoch) => {
+                state.wants_listening = false;
+                state.sync_stream(&shared, &cmd_tx);
+                shared
+                    .frame_ring
+                    .clear_if_epoch(&shared.recording_epoch, cancel_epoch);
+            }
+            AudioCommand::SetMonitoring(monitoring) => {
+                state.wants_monitoring = monitoring;
+                state.recover_attempted = false;
+                state.sync_stream(&shared, &cmd_tx);
+            }
+            AudioCommand::SelectDevice(device_id) => {
+                state.selected_device_id = device_id;
+                state.recover_attempted = false;
+                if let Ok(mut snap) = shared.snapshot.lock() {
+                    snap.selected_device_id = state.selected_device_id.clone();
+                }
+                state.drop_active_stream(&shared);
+                shared.frame_ring.clear();
+                state.last_device_name = resolve_device_label(state.selected_device_id.as_deref());
+                state.sync_stream(&shared, &cmd_tx);
+            }
+            AudioCommand::RecoverInvalidated(failed_gen) => {
+                if failed_gen == state.stream_gen
+                    && !state.recover_attempted
+                    && (state.wants_listening || state.wants_monitoring)
+                {
+                    state.recover_attempted = true;
+                    state.drop_active_stream(&shared);
+                    state.sync_stream(&shared, &cmd_tx);
+                }
+            }
+            AudioCommand::Shutdown => {
+                drop(state.active_stream.take());
+                break;
+            }
         }
     }
 }
@@ -288,191 +395,66 @@ fn reset_paused_snapshot(shared: &AudioShared, device_name: &str) {
     }
 }
 
-fn set_status(shared: &AudioShared, status: MicStatus) {
+pub(crate) fn set_stream_unavailable(shared: &AudioShared, reason: String) {
+    if let Ok(mut snap) = shared.snapshot.lock() {
+        shared.stream_failed.store(true, Ordering::Release);
+        snap.status = MicStatus::Unavailable(reason);
+    } else {
+        shared.stream_failed.store(true, Ordering::Release);
+    }
+}
+
+pub(crate) fn set_status(shared: &AudioShared, status: MicStatus) {
     if let Ok(mut snap) = shared.snapshot.lock() {
         snap.status = status;
     }
 }
 
-fn enumerate_input_devices() -> Vec<InputDeviceInfo> {
-    let host = cpal::default_host();
-    let default_id = host
-        .default_input_device()
-        .and_then(|dev| dev.id().ok())
-        .map(|id| id.to_string());
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let Ok(devices) = host.input_devices() else {
-        return Vec::new();
-    };
+    #[test]
+    fn recording_epoch_transitions_isolate_sessions_and_cancel() {
+        let epoch = AtomicU64::new(0);
+        assert!(!is_recording_epoch_active(epoch.load(Ordering::Acquire)));
 
-    let mut list: Vec<InputDeviceInfo> = devices
-        .filter_map(|dev| {
-            let id = dev.id().ok()?.to_string();
-            let name = dev
-                .description()
-                .map(|desc| desc.name().to_string())
-                .unwrap_or_else(|_| "Input Microphone".to_string());
-            let is_default = default_id.as_deref() == Some(id.as_str());
-            Some(InputDeviceInfo {
-                id,
-                name,
-                is_default,
-            })
-        })
-        .collect();
+        let start1 = transition_recording_epoch(&epoch, true);
+        assert!(is_recording_epoch_active(start1));
+        assert_eq!(transition_recording_epoch(&epoch, true), start1);
 
-    list.sort_by(|a, b| {
-        b.is_default
-            .cmp(&a.is_default)
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    list
-}
+        let cancel1 = transition_recording_epoch(&epoch, false);
+        assert!(!is_recording_epoch_active(cancel1));
+        assert_ne!(cancel1, start1);
 
-fn resolve_device_label(device_id: Option<&str>) -> String {
-    let host = cpal::default_host();
-    let target = match device_id {
-        Some(wanted_id) => host.input_devices().ok().and_then(|mut devs| {
-            devs.find(|d| d.id().ok().is_some_and(|id| id.to_string() == wanted_id))
-        }),
-        None => host.default_input_device(),
-    };
-
-    target
-        .and_then(|dev| dev.description().ok().map(|d| d.name().to_string()))
-        .unwrap_or_else(|| "System Default".to_string())
-}
-
-fn open_input_device(
-    shared: &Arc<AudioShared>,
-    device_id: Option<&str>,
-) -> Result<(Stream, String, u32), String> {
-    let host = cpal::default_host();
-    let device = match device_id {
-        Some(wanted_id) => host
-            .input_devices()
-            .map_err(|e| format!("Failed to list microphones: {e}"))?
-            .find(|dev| dev.id().ok().is_some_and(|id| id.to_string() == wanted_id))
-            .ok_or_else(|| "Selected microphone is no longer connected".to_string())?,
-        None => host
-            .default_input_device()
-            .ok_or_else(|| "No input microphone detected".to_string())?,
-    };
-
-    let device_name = device
-        .description()
-        .map(|desc| desc.name().to_string())
-        .unwrap_or_else(|_| "Default Microphone".to_string());
-
-    let supported_config = device
-        .default_input_config()
-        .map_err(|e| format!("Failed to read microphone config: {e}"))?;
-
-    let sample_rate = supported_config.sample_rate();
-    let channels = supported_config.channels().max(1) as usize;
-    let sample_format = supported_config.sample_format();
-    let config: StreamConfig = supported_config.into();
-
-    if let Ok(mut analyzer) = shared.analyzer.lock() {
-        *analyzer = SpectralAnalyzer::new(sample_rate);
-    }
-    shared.frame_ring.reset_with_sample_rate(sample_rate);
-
-    let err_shared = Arc::clone(shared);
-    let err_fn = move |err: cpal::Error| match err.kind() {
-        // Transient buffer glitches or auto-reroutes keep the stream alive; do not mark mic dead.
-        ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged => {}
-        _ => {
-            set_status(
-                &err_shared,
-                MicStatus::Unavailable(format!("Microphone stream error: {err}")),
-            );
-        }
-    };
-
-    let stream = match sample_format {
-        SampleFormat::F32 => {
-            build_typed_stream::<f32>(&device, config, channels, Arc::clone(shared), err_fn)?
-        }
-        SampleFormat::I16 => {
-            build_typed_stream::<i16>(&device, config, channels, Arc::clone(shared), err_fn)?
-        }
-        SampleFormat::I32 => {
-            build_typed_stream::<i32>(&device, config, channels, Arc::clone(shared), err_fn)?
-        }
-        SampleFormat::I8 => {
-            build_typed_stream::<i8>(&device, config, channels, Arc::clone(shared), err_fn)?
-        }
-        SampleFormat::U16 => {
-            build_typed_stream::<u16>(&device, config, channels, Arc::clone(shared), err_fn)?
-        }
-        other => {
-            return Err(format!("Unsupported microphone sample format: {other:?}"));
-        }
-    };
-
-    stream
-        .play()
-        .map_err(|e| format!("Failed to start microphone stream: {e}"))?;
-
-    Ok((stream, device_name, sample_rate))
-}
-
-fn build_typed_stream<T>(
-    device: &cpal::Device,
-    config: StreamConfig,
-    channels: usize,
-    shared: Arc<AudioShared>,
-    err_fn: impl FnMut(cpal::Error) + Send + 'static,
-) -> Result<Stream, String>
-where
-    T: Sample + cpal::SizedSample,
-    f32: FromSample<T>,
-{
-    device
-        .build_input_stream(
-            config,
-            move |data: &[T], _| process_interleaved(data, channels, &shared),
-            err_fn,
-            None,
-        )
-        .map_err(|e| format!("Failed to open microphone input stream: {e}"))
-}
-
-fn process_interleaved<T>(data: &[T], channels: usize, shared: &AudioShared)
-where
-    T: Sample,
-    f32: FromSample<T>,
-{
-    let Ok(mut scratch) = shared.mono_scratch.try_lock() else {
-        return;
-    };
-    scratch.clear();
-
-    if channels <= 1 {
-        scratch.extend(data.iter().map(|&s| f32::from_sample(s)));
-    } else {
-        let inv = 1.0 / channels as f32;
-        for frame in data.chunks_exact(channels) {
-            let mut sum = 0.0_f32;
-            for &sample in frame {
-                sum += f32::from_sample(sample);
-            }
-            scratch.push(sum * inv);
-        }
+        let start2 = transition_recording_epoch(&epoch, true);
+        assert!(is_recording_epoch_active(start2));
+        assert_ne!(start2, start1);
     }
 
-    shared.frame_ring.try_push_from_callback(&scratch);
+    #[test]
+    fn set_stream_unavailable_prevents_status_overwrite() {
+        let shared = AudioShared {
+            snapshot: Mutex::new(AudioSnapshot::default()),
+            analyzer: Mutex::new(SpectralAnalyzer::new(48_000)),
+            mono_scratch: Mutex::new(Vec::new()),
+            frame_ring: AudioFrameRing::new(4096, 48_000),
+            recording_epoch: AtomicU64::new(0),
+            stream_gen: AtomicU64::new(0),
+            stream_failed: AtomicBool::new(false),
+        };
+        set_stream_unavailable(&shared, "stream error".into());
+        assert!(shared.stream_failed.load(Ordering::Acquire));
 
-    let telemetry = if let Ok(mut analyzer) = shared.analyzer.try_lock() {
-        analyzer.push_mono_samples(&scratch)
-    } else {
-        None
-    };
-
-    if let Some(telemetry) = telemetry
-        && let Ok(mut snap) = shared.snapshot.try_lock()
-    {
-        snap.telemetry = telemetry;
+        if let Ok(mut snap) = shared.snapshot.lock()
+            && !shared.stream_failed.load(Ordering::Acquire)
+        {
+            snap.status = MicStatus::Monitoring {
+                device_name: "Mic".into(),
+                sample_rate: 48_000,
+            };
+        }
+        let snap = shared.snapshot.lock().unwrap();
+        assert!(matches!(snap.status, MicStatus::Unavailable(_)));
     }
 }

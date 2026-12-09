@@ -3,6 +3,9 @@ use rune::{Color, El, TextStyle, Transition, Tx, col, el, icon, row, text};
 use crate::app_state::{ActivePanel, KotoState};
 use crate::assets::{CANCEL_01, CLOCK_01, MIC_01, MIC_OFF_01, SETTINGS_02};
 use crate::theme::ThemeTokens;
+use crate::ui::pill::{PILL_EDGE_MARGIN, PILL_HEIGHT};
+
+const PILL_CLEARANCE_PADDING: f32 = 4.0;
 
 fn dock_icon_button(
     key: &'static str,
@@ -139,7 +142,7 @@ pub fn render(s: &KotoState) -> El {
     col()
         .key("bottom-dock")
         .pin(Some(0.0), None, Some(0.0), Some(0.0))
-        .pb(18.0)
+        .pb(PILL_HEIGHT + PILL_EDGE_MARGIN + PILL_CLEARANCE_PADDING)
         .center()
         .gap(8.0)
         .child(capsule)

@@ -43,6 +43,45 @@ fn sample_chladni_palette(centroid: f32, dark: bool) -> vec3<f32> {
     return mix(p3, p4, f);
 }
 
+fn wake_has_segments() -> bool {
+    return abs(u_rune.params[11].w) > 0.001
+        || abs(u_rune.params[12].w) > 0.001
+        || abs(u_rune.params[13].w) > 0.001
+        || abs(u_rune.params[14].w) > 0.001;
+}
+
+// Returns vec4(delta_to_closest.x, delta_to_closest.y, seg_age, seg_strength) for the closest wake segment.
+fn sample_wake(plate_pos: vec2<f32>) -> vec4<f32> {
+    var best_d2 = 1e6;
+    var best_delta = vec2<f32>(0.0);
+    var best_age = 0.0;
+    var best_str = 0.0;
+
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let a = u_rune.params[11u + i];
+        let b = u_rune.params[12u + i];
+        if (a.w <= 0.001 || abs(b.w) <= 0.001) {
+            continue;
+        }
+        let ab = b.xy - a.xy;
+        let ab_len_sq = dot(ab, ab);
+        if (ab_len_sq < 0.00001) {
+            continue;
+        }
+        let t = clamp(dot(plate_pos - a.xy, ab) / ab_len_sq, 0.0, 1.0);
+        let closest = a.xy + ab * t;
+        let delta = plate_pos - closest;
+        let d2 = dot(delta, delta);
+        if (d2 < best_d2) {
+            best_d2 = d2;
+            best_delta = delta;
+            best_age = mix(a.z, b.z, t);
+            best_str = mix(abs(a.w), abs(b.w), t);
+        }
+    }
+    return vec4<f32>(best_delta.x, best_delta.y, best_age, best_str);
+}
+
 @fragment
 fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let w = u_rune.size.x;
@@ -80,7 +119,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let ripple_strength = u4.x;
     let chladni_strength = u4.y;
     let dark = u4.z > 0.5;
-    let ripple_count = min(u32(round(u4.w)), 5u);
+    let ripple_count = min(u32(round(u4.w)), 3u);
 
     let dot_size = max(pitch * 0.56, 2.0);
     let plate_rx = clamp(min(w, h) * 0.63, 240.0, 560.0);
@@ -114,6 +153,27 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
             let inv_r = 1.0 / r_raw;
             p.x -= px_raw * inv_r * push * plate_rx;
             p.y -= py_raw * inv_r * push * plate_ry;
+        }
+    }
+
+    // Subtle lateral field displacement along an active pointer boat-wake trail.
+    let has_wake = wake_has_segments();
+    if (has_wake) {
+        let ny_w = (p.y - cy) / plate_ry;
+        let persp_w = 1.0 + ny_w * 0.14;
+        let px_w = ((p.x - cx) / plate_rx) * persp_w;
+        let py_w = ny_w * persp_w;
+        let wake_raw = sample_wake(vec2<f32>(px_w, py_w));
+        if (wake_raw.w > 0.001) {
+            let w_delta = wake_raw.xy;
+            let w_d2 = dot(w_delta, w_delta);
+            if (w_d2 < 0.25) {
+                let w_age = wake_raw.z;
+                let w_decay = exp(-w_age * 1.85) * (1.0 - smoothstep(1.0, 1.45, w_age));
+                let w_push = exp(-w_d2 / (0.012 + w_age * 0.036)) * wake_raw.w * w_decay * 0.28;
+                p.x -= w_delta.x * w_push * plate_rx;
+                p.y -= w_delta.y * w_push * plate_ry;
+            }
         }
     }
 
@@ -191,17 +251,54 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         }
     }
 
-    // Interactive pointer displacement well
+    // Interactive pointer bow swell + trailing Kelvin-style water wake
     var pointer_glow = 0.0;
+    var wake_amp = 0.0;
     if (pointer_energy > 0.01) {
         let dx = plate_x - ptr_x;
         let dy = plate_y - ptr_y;
         let d2 = dx * dx + dy * dy;
-        if (d2 < 0.25) {
-            let swell = exp(-d2 / 0.032) * pointer_energy;
-            dhx += -dx * (swell / 0.016) * 0.16;
-            dhy += -dy * (swell / 0.016) * 0.16;
-            pointer_glow = swell * 0.45;
+        if (d2 < 0.20) {
+            let swell = exp(-d2 / 0.020) * pointer_energy;
+            dhx += -dx * (swell / 0.012) * 0.14;
+            dhy += -dy * (swell / 0.012) * 0.14;
+            pointer_glow = swell * 0.40;
+        }
+    }
+    if (has_wake) {
+        let wake_sample = sample_wake(vec2<f32>(plate_x, plate_y));
+        if (wake_sample.w > 0.001) {
+            let w_delta = wake_sample.xy;
+            let w_d2 = dot(w_delta, w_delta);
+            if (w_d2 < 0.30) {
+                let w_d = sqrt(w_d2);
+                let w_age = wake_sample.z;
+                let w_decay = exp(-w_age * 1.85) * (1.0 - smoothstep(1.0, 1.45, w_age));
+                let amp = wake_sample.w * w_decay;
+                if (amp > 0.01) {
+                    let wake_front = 0.022 + w_age * 0.24;
+                    let dist_arm = w_d - wake_front;
+                    let arm_gauss = exp(-dist_arm * dist_arm / 0.009);
+                    let arm_phase = dist_arm * 26.0;
+                    let dh_arm = -arm_gauss
+                        * (26.0 * sin(arm_phase) + (dist_arm / 0.0045) * cos(arm_phase))
+                        * 0.16
+                        * amp;
+
+                    let channel = exp(-w_d2 / (0.008 + w_age * 0.035));
+                    let dh_chan = channel * sin(w_d * 22.0 - w_age * 8.0) * 0.20 * amp;
+
+                    if (w_d > 0.0001) {
+                        let inv_wd = 1.0 / w_d;
+                        let dh_total = dh_arm + dh_chan;
+                        dhx += dh_total * w_delta.x * inv_wd;
+                        dhy += dh_total * w_delta.y * inv_wd;
+                    }
+                    let wake_glow = (arm_gauss * 0.55 + channel * 0.30) * amp * 0.50;
+                    pointer_glow = max(pointer_glow, wake_glow);
+                    wake_amp = amp;
+                }
+            }
         }
     }
 
@@ -266,8 +363,8 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let fade = 1.0 - smoothstep(0.54, 1.0, r);
     let base_ambient = idle_breathe * (1.0 - r * 0.45);
     let chladni_glow = nodal * energy * chladni_strength * (0.44 + aggr * 0.22);
-    let ripple_glow = slope_lit * (0.24 + energy * 0.58 + aggr * 0.22 + pointer_energy * 0.35)
-        + spec * (0.14 + energy * 0.42 + aggr * 0.20);
+    let ripple_glow = slope_lit * (0.24 + energy * 0.58 + aggr * 0.22 + max(pointer_energy, wake_amp) * 0.38)
+        + spec * (0.14 + energy * 0.42 + aggr * 0.20 + wake_amp * 0.18);
 
     let lum = clamp((base_ambient + chladni_glow + ripple_glow + pointer_glow) * fade, 0.0, 1.0);
     let threshold = bayer8x8(u32(gx_f), u32(gy_f));

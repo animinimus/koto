@@ -11,6 +11,12 @@ pub fn render(s: &KotoState) -> El {
     let snap = &s.audio_snap;
     let status_line = match &snap.status {
         MicStatus::Listening { device_name, .. } => device_name.clone(),
+        MicStatus::Monitoring { device_name, .. } => {
+            format!(
+                "{device_name} · Ready (press {})",
+                s.app_settings.hotkey_display()
+            )
+        }
         MicStatus::Paused { device_name } => {
             format!(
                 "{device_name} · Paused (press {})",
@@ -20,9 +26,9 @@ pub fn render(s: &KotoState) -> El {
         MicStatus::Unavailable(reason) => reason.clone(),
     };
     let device_label = match &snap.status {
-        MicStatus::Listening { device_name, .. } | MicStatus::Paused { device_name } => {
-            device_name.clone()
-        }
+        MicStatus::Listening { device_name, .. }
+        | MicStatus::Monitoring { device_name, .. }
+        | MicStatus::Paused { device_name } => device_name.clone(),
         MicStatus::Unavailable(_) => "No active microphone".to_string(),
     };
 

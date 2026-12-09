@@ -30,6 +30,7 @@ fn setup(s: &mut KotoState, waker: Waker) {
 }
 
 fn poll(s: &mut KotoState, t: f64, tx: &mut Tx) -> bool {
+    s.set_window_visible(tx.window_visible());
     s.step_frame(t);
     s.poll_dictation_finalize(tx);
     tx.wake_after_key(FIELD_WAKE, Duration::from_millis(s.next_frame_delay_ms()));
@@ -76,6 +77,10 @@ fn on_window_focus(s: &mut KotoState, focused: bool, _: &mut Tx) {
     if !focused {
         s.release_space_push_to_talk_on_blur();
     }
+}
+
+fn on_window_visibility(s: &mut KotoState, visible: bool, _: &mut Tx) {
+    s.set_window_visible(visible);
 }
 
 fn on_global_dictation_shortcut(s: &mut KotoState, ev: GlobalShortcutEvent, _: &mut Tx) {
@@ -129,6 +134,7 @@ fn main() {
         .prewarm_effects(true)
         .on_key_up_capture(on_key_up_capture)
         .on_focus(on_window_focus)
+        .on_visibility(on_window_visibility)
         .global_shortcut_hold(&initial_hotkey, on_global_dictation_shortcut);
 
     let app_handle = app.handle();

@@ -76,7 +76,7 @@ pub fn floating_card_overlay(
 
     el().key("panel-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .pb(56.0)
+        .pb(72.0)
         .center()
         .transition(Transition::none())
         .instant_entrances()
