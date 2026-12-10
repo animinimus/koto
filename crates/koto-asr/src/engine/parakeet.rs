@@ -1,40 +1,14 @@
 use std::path::Path;
 
 use anyhow::Result;
-use koto_audio::shared_ort_environment;
 use parakeet_rs::{
-    ExecutionConfig, ExecutionProvider, Nemotron, ParakeetEOU, ParakeetEOUHandle, ParakeetTDT,
-    Transcriber,
+    ExecutionConfig, Nemotron, ParakeetEOU, ParakeetEOUHandle, ParakeetTDT, Transcriber,
 };
 
-#[cfg(target_os = "macos")]
-use crate::models::koto_data_dir;
-use crate::models::{DetectedModelKind, ExecutionMode, ModelId, detect_model_kind};
+use super::{SpeechEngine, clean_transcript};
 
 const EOU_CHUNK_SAMPLES: usize = 2560; // 160 ms @ 16 kHz
 const EOU_WARMUP_SAMPLES: usize = 16_000; // 1 s silence prime for ParakeetEOU's MIN_BUFFER_SAMPLES gate
-
-/// Unified speech recognition interface across cache-aware streaming (Parakeet EOU / Nemotron)
-/// and utterance/VAD-segmented (Parakeet TDT / Ultra) models.
-pub trait SpeechEngine: Send {
-    fn is_streaming(&self) -> bool;
-    fn backend_label(&self) -> &str;
-
-    /// Feeds 16 kHz mono audio during active speech. Streaming models return
-    /// updated cumulative interim text; non-streaming models buffer until commit.
-    fn feed_streaming_chunk(&mut self, samples_16k: &[f32]) -> Result<Option<String>>;
-
-    /// Flushes any trailing audio at `SpeechEnd`, returns the final utterance text,
-    /// and resets internal streaming state for the next utterance.
-    fn finish_streaming_utterance(&mut self) -> Result<String>;
-
-    /// Transcribes a complete 16 kHz mono utterance segment (for non-streaming engines
-    /// or as a clean recovery fallback when streaming inference fails).
-    fn transcribe_utterance(&mut self, samples_16k: &[f32]) -> Result<String>;
-
-    /// Resets transient utterance state without unloading weights.
-    fn reset(&mut self);
-}
 
 pub struct ParakeetEouEngine {
     handle: ParakeetEOUHandle,
@@ -307,146 +281,4 @@ impl SpeechEngine for ParakeetTdtEngine {
     }
 
     fn reset(&mut self) {}
-}
-
-pub struct LoadedEngine {
-    pub model_id: ModelId,
-    pub model_label: String,
-    pub engine: Box<dyn SpeechEngine>,
-}
-
-fn build_execution_attempts(
-    mode: ExecutionMode,
-    env: &ort::environment::Environment,
-) -> Vec<(ExecutionConfig, &'static str)> {
-    let cpu_config = |label: &'static str| {
-        let cfg = ExecutionConfig::new()
-            .with_environment(env.clone())
-            .with_execution_provider(ExecutionProvider::Cpu)
-            .with_intra_threads(4)
-            .with_inter_threads(1);
-        (cfg, label)
-    };
-
-    match mode {
-        ExecutionMode::AutoDirectMl => {
-            #[cfg(target_os = "windows")]
-            {
-                let dml_cfg = ExecutionConfig::new()
-                    .with_environment(env.clone())
-                    .with_execution_provider(ExecutionProvider::Cpu)
-                    .with_intra_threads(4)
-                    .with_inter_threads(1)
-                    .with_custom_configure(|builder| {
-                        // Fail strictly if DirectML registration fails so our loop falls back to CPU
-                        // instead of misreporting CPU execution as DirectML.
-                        Ok(builder.with_execution_providers([
-                            ort::ep::DirectML::default().build().error_on_failure(),
-                            ort::ep::CPU::default().build().error_on_failure(),
-                        ])?)
-                    });
-                vec![(dml_cfg, "DirectML"), cpu_config("CPU (Fallback)")]
-            }
-            #[cfg(target_os = "macos")]
-            {
-                let cache_dir = koto_data_dir().join("coreml-cache");
-                let coreml_cfg = ExecutionConfig::new()
-                    .with_environment(env.clone())
-                    .with_execution_provider(ExecutionProvider::Cpu)
-                    .with_intra_threads(4)
-                    .with_inter_threads(1)
-                    .with_custom_configure(move |builder| {
-                        use ort::ep::coreml::{ComputeUnits, CoreML};
-                        let coreml = CoreML::default()
-                            .with_compute_units(ComputeUnits::CPUAndGPU)
-                            .with_model_cache_dir(cache_dir.to_string_lossy());
-                        Ok(builder.with_execution_providers([
-                            coreml.build().error_on_failure(),
-                            ort::ep::CPU::default().build().error_on_failure(),
-                        ])?)
-                    });
-                vec![(coreml_cfg, "CoreML"), cpu_config("CPU (Fallback)")]
-            }
-            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-            {
-                vec![cpu_config("CPU")]
-            }
-        }
-        ExecutionMode::Cpu => vec![cpu_config("CPU")],
-    }
-}
-
-/// Loads the requested ONNX speech model directory using the shared process-wide ORT environment,
-/// trying hardware acceleration (DirectML on Windows, CoreML on macOS) before falling back to CPU.
-pub fn load_engine(
-    model_id: ModelId,
-    model_dir: &Path,
-    mode: ExecutionMode,
-) -> Result<LoadedEngine> {
-    let kind = detect_model_kind(model_dir).ok_or_else(|| {
-        anyhow::anyhow!(
-            "Model directory '{}' is missing required ONNX or tokenizer/vocab files",
-            model_dir.display()
-        )
-    })?;
-
-    let env = shared_ort_environment()?;
-    let model_label = if model_id == ModelId::CustomLocal {
-        model_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|s| !s.is_empty())
-            .map(|name| format!("Custom · {name}"))
-            .unwrap_or_else(|| model_id.descriptor().title.to_string())
-    } else {
-        model_id.descriptor().title.to_string()
-    };
-
-    let mut last_err = None;
-    for (cfg, ep_label) in build_execution_attempts(mode, &env) {
-        let loaded: Result<Box<dyn SpeechEngine>> = match kind {
-            DetectedModelKind::ParakeetEou => {
-                ParakeetEouEngine::load(model_dir, cfg, ep_label.to_string())
-                    .map(|e| Box::new(e) as Box<dyn SpeechEngine>)
-            }
-            DetectedModelKind::Nemotron => {
-                NemotronEngine::load(model_dir, cfg, ep_label.to_string())
-                    .map(|e| Box::new(e) as Box<dyn SpeechEngine>)
-            }
-            DetectedModelKind::ParakeetTdt => {
-                ParakeetTdtEngine::load(model_dir, cfg, ep_label.to_string())
-                    .map(|e| Box::new(e) as Box<dyn SpeechEngine>)
-            }
-        };
-
-        match loaded {
-            Ok(engine) => {
-                return Ok(LoadedEngine {
-                    model_id,
-                    model_label,
-                    engine,
-                });
-            }
-            Err(err) => {
-                last_err = Some(err);
-            }
-        }
-    }
-
-    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Failed to load speech engine")))
-}
-
-pub(crate) fn clean_transcript(raw: &str) -> String {
-    raw.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::clean_transcript;
-
-    #[test]
-    fn clean_transcript_collapses_extra_whitespace() {
-        assert_eq!(clean_transcript("  hello   world \n "), "hello world");
-        assert_eq!(clean_transcript("   "), "");
-    }
 }

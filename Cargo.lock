@@ -1973,10 +1973,13 @@ dependencies = [
  "anyhow",
  "dirs",
  "koto-audio",
+ "ndarray",
  "ort",
  "parakeet-rs",
+ "rustfft",
  "serde",
  "serde_json",
+ "tokenizers",
  "ureq",
 ]
 

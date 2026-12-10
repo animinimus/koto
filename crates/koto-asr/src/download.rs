@@ -201,11 +201,21 @@ fn collect_jobs(agent: &ureq::Agent, model_id: ModelId) -> Result<Vec<DownloadJo
         });
     }
 
+    let needs_recursive = desc
+        .include_only
+        .is_some_and(|list| list.iter().any(|p| p.contains('/')));
     let api_url = if desc.hf_subdir.is_empty() {
-        format!(
-            "https://huggingface.co/api/models/{}/tree/main",
-            desc.hf_repo
-        )
+        if needs_recursive {
+            format!(
+                "https://huggingface.co/api/models/{}/tree/main?recursive=true",
+                desc.hf_repo
+            )
+        } else {
+            format!(
+                "https://huggingface.co/api/models/{}/tree/main",
+                desc.hf_repo
+            )
+        }
     } else {
         format!(
             "https://huggingface.co/api/models/{}/tree/main/{}",
@@ -235,6 +245,7 @@ fn collect_jobs(agent: &ureq::Agent, model_id: ModelId) -> Result<Vec<DownloadJo
             .to_string();
 
         let keep = match desc.include_only {
+            Some(allow_list) if needs_recursive => allow_list.contains(&entry.path.as_str()),
             Some(allow_list) => allow_list.contains(&file_name.as_str()),
             None => is_runtime_asset(&file_name),
         };
@@ -265,10 +276,12 @@ fn collect_jobs(agent: &ureq::Agent, model_id: ModelId) -> Result<Vec<DownloadJo
 fn is_runtime_asset(file_name: &str) -> bool {
     file_name.ends_with(".onnx")
         || file_name.ends_with(".onnx.data")
+        || file_name.ends_with(".onnx_data")
         || file_name == "tokenizer.model"
         || file_name == "tokenizer.json"
         || file_name == "vocab.txt"
         || file_name == "config.json"
+        || file_name == "generation_config.json"
         || file_name == "preprocessor_config.json"
 }
 
@@ -409,6 +422,8 @@ mod tests {
         assert_eq!(DownloadStatus::Idle.fraction(), None);
         assert!(is_runtime_asset("encoder-model.int8.onnx"));
         assert!(is_runtime_asset("encoder.onnx.data"));
+        assert!(is_runtime_asset("encoder_model_q4.onnx_data"));
+        assert!(is_runtime_asset("generation_config.json"));
         assert!(!is_runtime_asset("README.md"));
         assert_eq!(
             part_file_path(Path::new("encoder.onnx")),
