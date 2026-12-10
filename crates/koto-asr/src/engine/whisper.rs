@@ -10,15 +10,16 @@ use ort::value::TensorRef;
 use tokenizers::Tokenizer;
 
 use super::decode::{
-    argmax_last_step, build_ort_session, has_trailing_repetition_loop, kv_head_dim,
+    build_ort_session, collect_punctuation_token_ids, infer_encoder_mel_bins, kv_head_dim,
+    select_next_token, split_audio_on_energy,
 };
-use super::mel::whisper_log_mel;
+use super::mel::whisper_log_mel_with_bins;
 use super::{SpeechEngine, clean_transcript};
-use crate::models::ExecutionMode;
+use crate::models::{ExecutionMode, find_encoder_decoder_pair};
 
-const WHISPER_SOT_ID: i64 = 50258;
-const WHISPER_TRANSCRIBE_ID: i64 = 50360;
-const WHISPER_NO_TIMESTAMPS_ID: i64 = 50364;
+const WHISPER_DEFAULT_SOT_ID: i64 = 50258;
+const WHISPER_DEFAULT_TRANSCRIBE_ID: i64 = 50360;
+const WHISPER_DEFAULT_NO_TIMESTAMPS_ID: i64 = 50364;
 const WHISPER_DEFAULT_EOS_ID: u32 = 50257;
 
 pub struct WhisperTurboEngine {
@@ -29,10 +30,23 @@ pub struct WhisperTurboEngine {
     num_layers: usize,
     num_heads: usize,
     head_dim: usize,
+    n_mels: usize,
+    sot_id: i64,
+    transcribe_id: i64,
+    no_timestamps_id: i64,
     eos_id: u32,
     suppress_tokens: HashSet<usize>,
     begin_suppress_tokens: HashSet<usize>,
     lang_token_ids: Vec<usize>,
+    punct_tokens: HashSet<u32>,
+}
+
+struct WhisperConfig {
+    num_layers: usize,
+    num_heads: usize,
+    head_dim: usize,
+    n_mels: usize,
+    eos_id: u32,
 }
 
 impl WhisperTurboEngine {
@@ -42,59 +56,97 @@ impl WhisperTurboEngine {
         mode: ExecutionMode,
         backend_label: String,
     ) -> Result<Self> {
-        let enc_path = ["encoder_model_q4.onnx", "encoder_model.onnx"]
-            .iter()
-            .map(|f| dir.join(f))
-            .find(|p| p.is_file())
-            .context("Whisper Turbo encoder ONNX file missing")?;
-        let dec_path = ["decoder_model_merged_q4.onnx", "decoder_model_merged.onnx"]
-            .iter()
-            .map(|f| dir.join(f))
-            .find(|p| p.is_file())
-            .context("Whisper Turbo decoder ONNX file missing")?;
+        let (enc_path, dec_path) =
+            find_encoder_decoder_pair(dir).context("Whisper encoder/decoder ONNX file missing")?;
 
         let encoder = build_ort_session(env, &enc_path, mode)?;
         let decoder = build_ort_session(env, &dec_path, mode)?;
         let tokenizer = Tokenizer::from_file(dir.join("tokenizer.json"))
             .map_err(|e| anyhow::anyhow!("Whisper tokenizer load failed: {e}"))?;
 
-        let (num_layers, num_heads, head_dim) = read_whisper_config(&dir.join("config.json"));
-        let gen_spec = read_whisper_generation_config(&dir.join("generation_config.json"))?;
+        let cfg = read_whisper_config(&dir.join("config.json"));
+        let n_mels = infer_encoder_mel_bins(&encoder, 1, cfg.n_mels);
+        let sot_id = tokenizer
+            .token_to_id("<|startoftranscript|>")
+            .map(|id| id as i64)
+            .unwrap_or(WHISPER_DEFAULT_SOT_ID);
+        let transcribe_id = tokenizer
+            .token_to_id("<|transcribe|>")
+            .map(|id| id as i64)
+            .unwrap_or(WHISPER_DEFAULT_TRANSCRIBE_ID);
+        let no_timestamps_id = tokenizer
+            .token_to_id("<|notimestamps|>")
+            .map(|id| id as i64)
+            .unwrap_or(WHISPER_DEFAULT_NO_TIMESTAMPS_ID);
+        let fallback_eos = tokenizer.token_to_id("<|endoftext|>").unwrap_or(cfg.eos_id);
+        let fallback_en = tokenizer.token_to_id("<|en|>").map(|id| id as usize);
+        let gen_spec = read_whisper_generation_config(
+            &dir.join("generation_config.json"),
+            fallback_eos,
+            fallback_en,
+        );
+        let punct_tokens = collect_punctuation_token_ids(&tokenizer);
 
         Ok(Self {
             encoder,
             decoder,
             tokenizer,
             backend_label,
-            num_layers,
-            num_heads,
-            head_dim,
+            num_layers: cfg.num_layers,
+            num_heads: cfg.num_heads,
+            head_dim: cfg.head_dim,
+            n_mels,
+            sot_id,
+            transcribe_id,
+            no_timestamps_id,
             eos_id: gen_spec.eos_id,
             suppress_tokens: gen_spec.suppress_tokens,
             begin_suppress_tokens: gen_spec.begin_suppress_tokens,
             lang_token_ids: gen_spec.lang_token_ids,
+            punct_tokens,
         })
     }
 }
 
-fn read_whisper_config(path: &Path) -> (usize, usize, usize) {
+fn read_whisper_config(path: &Path) -> WhisperConfig {
+    let fallback = WhisperConfig {
+        num_layers: 4,
+        num_heads: 20,
+        head_dim: 64,
+        n_mels: 128,
+        eos_id: WHISPER_DEFAULT_EOS_ID,
+    };
     let Ok(raw) = std::fs::read_to_string(path) else {
-        return (4, 20, 64);
+        return fallback;
     };
     let Ok(cfg) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return (4, 20, 64);
+        return fallback;
     };
-    let layers = cfg
+    let num_layers = cfg
         .get("decoder_layers")
         .and_then(|v| v.as_u64())
         .unwrap_or(4) as usize;
-    let heads = cfg
+    let num_heads = cfg
         .get("decoder_attention_heads")
         .and_then(|v| v.as_u64())
         .unwrap_or(20) as usize;
     let d_model = cfg.get("d_model").and_then(|v| v.as_u64()).unwrap_or(1280) as usize;
-    let head_dim = (d_model / heads.max(1)).max(1);
-    (layers, heads, head_dim)
+    let head_dim = (d_model / num_heads.max(1)).max(1);
+    let n_mels = cfg
+        .get("num_mel_bins")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(128) as usize;
+    let eos_id = cfg
+        .get("eos_token_id")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(WHISPER_DEFAULT_EOS_ID as u64) as u32;
+    WhisperConfig {
+        num_layers,
+        num_heads,
+        head_dim,
+        n_mels,
+        eos_id,
+    }
 }
 
 struct WhisperGenerationSpec {
@@ -104,18 +156,32 @@ struct WhisperGenerationSpec {
     lang_token_ids: Vec<usize>,
 }
 
-fn read_whisper_generation_config(path: &Path) -> Result<WhisperGenerationSpec> {
-    let raw = std::fs::read_to_string(path).with_context(|| {
-        format!(
-            "missing Whisper generation_config.json at {}",
-            path.display()
-        )
-    })?;
-    let gen_cfg: serde_json::Value = serde_json::from_str(&raw)?;
+fn read_whisper_generation_config(
+    path: &Path,
+    fallback_eos: u32,
+    fallback_en: Option<usize>,
+) -> WhisperGenerationSpec {
+    let default_langs = fallback_en.into_iter().collect::<Vec<_>>();
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return WhisperGenerationSpec {
+            eos_id: fallback_eos,
+            suppress_tokens: HashSet::new(),
+            begin_suppress_tokens: HashSet::new(),
+            lang_token_ids: default_langs,
+        };
+    };
+    let Ok(gen_cfg) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return WhisperGenerationSpec {
+            eos_id: fallback_eos,
+            suppress_tokens: HashSet::new(),
+            begin_suppress_tokens: HashSet::new(),
+            lang_token_ids: default_langs,
+        };
+    };
     let eos_id = gen_cfg
         .get("eos_token_id")
         .and_then(|v| v.as_u64())
-        .unwrap_or(WHISPER_DEFAULT_EOS_ID as u64) as u32;
+        .unwrap_or(fallback_eos as u64) as u32;
 
     let mut suppress_tokens = HashSet::new();
     if let Some(arr) = gen_cfg.get("suppress_tokens").and_then(|v| v.as_array()) {
@@ -148,15 +214,15 @@ fn read_whisper_generation_config(path: &Path) -> Result<WhisperGenerationSpec> 
         }
     }
     if lang_token_ids.is_empty() {
-        lang_token_ids.push(50259);
+        lang_token_ids = default_langs;
     }
 
-    Ok(WhisperGenerationSpec {
+    WhisperGenerationSpec {
         eos_id,
         suppress_tokens,
         begin_suppress_tokens,
         lang_token_ids,
-    })
+    }
 }
 
 fn pick_best_lang_token(logits: ArrayViewD<'_, f32>, lang_token_ids: &[usize]) -> i64 {
@@ -198,13 +264,14 @@ impl SpeechEngine for WhisperTurboEngine {
     }
 
     fn transcribe_utterance(&mut self, samples_16k: &[f32]) -> Result<String> {
-        const WINDOW_SAMPLES: usize = 480_000;
+        const MIN_WINDOW_SAMPLES: usize = 320_000; // 20 s
+        const MAX_WINDOW_SAMPLES: usize = 480_000; // 30 s Whisper receptive window
         if samples_16k.len() < 320 {
             return Ok(String::new());
         }
 
         let mut parts = Vec::new();
-        for chunk in samples_16k.chunks(WINDOW_SAMPLES) {
+        for chunk in split_audio_on_energy(samples_16k, MIN_WINDOW_SAMPLES, MAX_WINDOW_SAMPLES) {
             if chunk.len() < 320 {
                 continue;
             }
@@ -221,7 +288,7 @@ impl SpeechEngine for WhisperTurboEngine {
 
 impl WhisperTurboEngine {
     fn transcribe_window(&mut self, samples_16k: &[f32]) -> Result<String> {
-        let mel = whisper_log_mel(samples_16k);
+        let mel = whisper_log_mel_with_bins(samples_16k, self.n_mels);
         let enc_out = self.encoder.run(ort::inputs![
             "input_features" => TensorRef::from_array_view(&mel)?,
         ])?;
@@ -262,10 +329,11 @@ impl WhisperTurboEngine {
             .iter()
             .any(|i| i.name() == "encoder_hidden_states");
 
-        let max_steps = (samples_16k.len() / 16_000 * 8).clamp(32, 256);
+        let max_steps = (samples_16k.len() * 8 / 16_000).clamp(32, 448);
         let mut generated: Vec<u32> = Vec::new();
-        let mut next_input_id = WHISPER_SOT_ID;
+        let mut next_input_id = self.sot_id;
 
+        let has_langs = !self.lang_token_ids.is_empty();
         for step in 0..max_steps {
             let current_ids = Array2::from_shape_vec((1, 1), vec![next_input_id])?;
             let use_cache_arr = Array1::from_vec(vec![step > 0]);
@@ -327,30 +395,39 @@ impl WhisperTurboEngine {
                 }
             }
 
+            let first_text_step = if has_langs { 3 } else { 2 };
             match step {
-                0 => {
+                0 if has_langs => {
                     next_input_id = pick_best_lang_token(logits, &self.lang_token_ids);
                 }
-                1 => {
-                    next_input_id = WHISPER_TRANSCRIBE_ID;
+                0 => {
+                    next_input_id = self.transcribe_id;
                 }
-                2 => {
-                    next_input_id = WHISPER_NO_TIMESTAMPS_ID;
+                1 if has_langs => {
+                    next_input_id = self.transcribe_id;
+                }
+                1 => {
+                    next_input_id = self.no_timestamps_id;
+                }
+                2 if has_langs => {
+                    next_input_id = self.no_timestamps_id;
                 }
                 _ => {
-                    let suppress = if step == 3 {
+                    let suppress = if step == first_text_step {
                         &self.begin_suppress_tokens
                     } else {
                         &self.suppress_tokens
                     };
-                    let next_tok = argmax_last_step(logits, Some(suppress)) as u32;
+                    let next_tok = select_next_token(
+                        logits,
+                        &generated,
+                        Some(suppress),
+                        Some(&self.punct_tokens),
+                    ) as u32;
                     if next_tok == self.eos_id {
                         break;
                     }
                     generated.push(next_tok);
-                    if has_trailing_repetition_loop(&generated) {
-                        break;
-                    }
                     next_input_id = next_tok as i64;
                 }
             }
