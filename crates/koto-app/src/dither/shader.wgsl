@@ -43,43 +43,24 @@ fn sample_chladni_palette(centroid: f32, dark: bool) -> vec3<f32> {
     return mix(p3, p4, f);
 }
 
-fn wake_has_segments() -> bool {
-    return abs(u_rune.params[11].w) > 0.001
-        || abs(u_rune.params[12].w) > 0.001
-        || abs(u_rune.params[13].w) > 0.001
-        || abs(u_rune.params[14].w) > 0.001;
-}
+const FLUID_EXTENT: f32 = 1.08;
 
-// Returns vec4(delta_to_closest.x, delta_to_closest.y, seg_age, seg_strength) for the closest wake segment.
-fn sample_wake(plate_pos: vec2<f32>) -> vec4<f32> {
-    var best_d2 = 1e6;
-    var best_delta = vec2<f32>(0.0);
-    var best_age = 0.0;
-    var best_str = 0.0;
-
-    for (var i = 0u; i < 4u; i = i + 1u) {
-        let a = u_rune.params[11u + i];
-        let b = u_rune.params[12u + i];
-        if (a.w <= 0.001 || abs(b.w) <= 0.001) {
-            continue;
-        }
-        let ab = b.xy - a.xy;
-        let ab_len_sq = dot(ab, ab);
-        if (ab_len_sq < 0.00001) {
-            continue;
-        }
-        let t = clamp(dot(plate_pos - a.xy, ab) / ab_len_sq, 0.0, 1.0);
-        let closest = a.xy + ab * t;
-        let delta = plate_pos - closest;
-        let d2 = dot(delta, delta);
-        if (d2 < best_d2) {
-            best_d2 = d2;
-            best_delta = delta;
-            best_age = mix(a.z, b.z, t);
-            best_str = mix(abs(a.w), abs(b.w), t);
-        }
+// Samples the 2D shallow-water wave grid at normalized plate coordinates.
+// Returns vec3(dhx, dhy, glow).
+fn sample_fluid(plate_pos: vec2<f32>) -> vec3<f32> {
+    let grid_uv = plate_pos / (2.0 * FLUID_EXTENT) + 0.5;
+    if (grid_uv.x < 0.0 || grid_uv.y < 0.0 || grid_uv.x > 1.0 || grid_uv.y > 1.0) {
+        return vec3<f32>(0.0);
     }
-    return vec4<f32>(best_delta.x, best_delta.y, best_age, best_str);
+    let elem_uv = (u_rune.layer_offset + grid_uv * u_rune.layer_size)
+        / max(u_rune.pixel_size, vec2<f32>(1.0));
+    let raw = rune_sample_srgb(elem_uv);
+    let dx = (raw.r * 255.0 - 128.0) / 127.0;
+    let dy = (raw.g * 255.0 - 128.0) / 127.0;
+    let dhx = select(dx, 0.0, abs(dx) < 0.016) * 2.75;
+    let dhy = select(dy, 0.0, abs(dy) < 0.016) * 2.75;
+    let glow = select(raw.b, 0.0, raw.b < 0.012);
+    return vec3<f32>(dhx, dhy, glow);
 }
 
 @fragment
@@ -156,25 +137,16 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         }
     }
 
-    // Subtle lateral field displacement along an active pointer boat-wake trail.
-    let has_wake = wake_has_segments();
-    if (has_wake) {
+    // Subtle lateral field displacement from active 2D shallow-water waves.
+    let has_fluid = u_rune.params[11].x > 0.5;
+    if (has_fluid) {
         let ny_w = (p.y - cy) / plate_ry;
         let persp_w = 1.0 + ny_w * 0.14;
         let px_w = ((p.x - cx) / plate_rx) * persp_w;
         let py_w = ny_w * persp_w;
-        let wake_raw = sample_wake(vec2<f32>(px_w, py_w));
-        if (wake_raw.w > 0.001) {
-            let w_delta = wake_raw.xy;
-            let w_d2 = dot(w_delta, w_delta);
-            if (w_d2 < 0.25) {
-                let w_age = wake_raw.z;
-                let w_decay = exp(-w_age * 1.12) * (1.0 - smoothstep(1.95, 2.75, w_age));
-                let w_push = exp(-w_d2 / (0.012 + w_age * 0.036)) * wake_raw.w * w_decay * 0.28;
-                p.x -= w_delta.x * w_push * plate_rx;
-                p.y -= w_delta.y * w_push * plate_ry;
-            }
-        }
+        let wave_disp = sample_fluid(vec2<f32>(px_w, py_w));
+        p.x -= wave_disp.x * 0.044 * plate_rx;
+        p.y -= wave_disp.y * 0.044 * plate_ry;
     }
 
     let gx_f = floor((p.x - start_x) / pitch);
@@ -251,55 +223,27 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         }
     }
 
-    // Interactive pointer bow swell + trailing Kelvin-style water wake
+    // Interactive pointer bow sheen + 2D fluid wave heightfield gradients & highlights
     var pointer_glow = 0.0;
     var wake_amp = 0.0;
     if (pointer_energy > 0.01) {
         let dx = plate_x - ptr_x;
         let dy = plate_y - ptr_y;
         let d2 = dx * dx + dy * dy;
-        if (d2 < 0.20) {
-            let swell = exp(-d2 / 0.020) * pointer_energy;
-            dhx += -dx * (swell / 0.012) * 0.14;
-            dhy += -dy * (swell / 0.012) * 0.14;
-            pointer_glow = swell * 0.40;
+        if (d2 < 0.08) {
+            let swell = exp(-d2 / 0.012) * pointer_energy;
+            dhx += -dx * (swell / 0.012) * 0.08;
+            dhy += -dy * (swell / 0.012) * 0.08;
+            pointer_glow = swell * 0.28;
         }
     }
-    if (has_wake) {
-        let wake_sample = sample_wake(vec2<f32>(plate_x, plate_y));
-        if (wake_sample.w > 0.001) {
-            let w_delta = wake_sample.xy;
-            let w_d2 = dot(w_delta, w_delta);
-            let w_d = sqrt(w_d2);
-            let w_age = wake_sample.z;
-            let wake_front = 0.022 + w_age * 0.52;
-            let dist_arm = w_d - wake_front;
-            if (abs(dist_arm) <= 0.42 || w_d2 < 0.20) {
-                let w_decay = exp(-w_age * 1.12) * (1.0 - smoothstep(1.95, 2.75, w_age));
-                let amp = wake_sample.w * w_decay;
-                if (amp > 0.01) {
-                    let arm_gauss = exp(-dist_arm * dist_arm / 0.015);
-                    let arm_phase = dist_arm * 22.0;
-                    let dh_arm = -arm_gauss
-                        * (22.0 * sin(arm_phase) + (dist_arm / 0.0075) * cos(arm_phase))
-                        * 0.20
-                        * amp;
-
-                    let channel = exp(-w_d2 / (0.009 + w_age * 0.042));
-                    let dh_chan = channel * sin(w_d * 20.0 - w_age * 8.5) * 0.18 * amp;
-
-                    if (w_d > 0.0001) {
-                        let inv_wd = 1.0 / w_d;
-                        let dh_total = dh_arm + dh_chan;
-                        dhx += dh_total * w_delta.x * inv_wd;
-                        dhy += dh_total * w_delta.y * inv_wd;
-                    }
-                    let wake_glow = (arm_gauss * 0.58 + channel * 0.28) * amp * 0.50;
-                    pointer_glow = max(pointer_glow, wake_glow);
-                    wake_amp = amp;
-                }
-            }
-        }
+    if (has_fluid) {
+        let wave = sample_fluid(vec2<f32>(plate_x, plate_y));
+        dhx += wave.x;
+        dhy += wave.y;
+        let glow = wave.z * 0.62;
+        pointer_glow = max(pointer_glow, glow);
+        wake_amp = min(wave.z * 1.25, 1.0);
     }
 
     // Chladni standing waves with analytic gradient

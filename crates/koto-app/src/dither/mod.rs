@@ -1,11 +1,12 @@
+mod fluid;
 mod physics;
 pub mod shader;
 #[cfg(test)]
 mod tests;
 
-use std::collections::VecDeque;
 use std::time::Instant;
 
+use fluid::FluidWaveGrid;
 pub use koto_audio::AudioTelemetry;
 
 /// Canonical 8×8 Ordered Bayer threshold matrix (`0..63`).
@@ -30,9 +31,6 @@ pub(super) const CHLADNI_MODES: [(f32, f32, f32); 5] = [
 
 /// Maximum simultaneous ripples packed into element shader uniform slots.
 pub const MAX_SHADER_RIPPLES: usize = 3;
-
-/// Maximum pointer wake trail nodes packed into element shader uniform slots.
-pub const MAX_WAKE_NODES: usize = 5;
 
 /// Total `vec4<f32>` uniform slots pushed to the dither field shader.
 pub const SHADER_UNIFORM_SLOTS: usize = 16;
@@ -78,16 +76,6 @@ pub(super) struct Ripple {
     pub(super) dir: f32,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct WakeNode {
-    pub(super) x: f32,
-    pub(super) y: f32,
-    pub(super) age: f32,
-    pub(super) strength: f32,
-    /// True when this node connects to the next older node in the wake trail.
-    pub(super) connected: bool,
-}
-
 /// Real-time acoustic physics state driving 3D water ripples and Chladni standing-wave patterns.
 #[derive(Debug)]
 pub struct AcousticFieldState {
@@ -105,9 +93,7 @@ pub struct AcousticFieldState {
     pub(super) mode_blend: f32,
     pub(super) last_onset_count: u64,
     pub(super) ripples: Vec<Ripple>,
-    pub(super) wake: VecDeque<WakeNode>,
-    pub(super) pending_wake_break: bool,
-    pub(super) held_wake_anchor: Option<(f32, f32)>,
+    fluid: FluidWaveGrid,
     pub(super) pointer_plate: Option<(f32, f32)>,
     pub(super) pointer_energy: f32,
     pub(super) parting: f32,
