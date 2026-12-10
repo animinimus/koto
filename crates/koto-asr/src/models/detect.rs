@@ -10,47 +10,22 @@ pub enum DetectedModelKind {
     WhisperTurbo,
 }
 
-const ENCODER_CANDIDATES: &[&str] = &[
-    "encoder_model_q4.onnx",
-    "encoder_model_q4f16.onnx",
-    "encoder_model_int8.onnx",
-    "encoder_model_quantized.onnx",
-    "encoder_model_fp16.onnx",
-    "encoder_model.onnx",
-    "onnx/encoder_model_q4.onnx",
-    "onnx/encoder_model_q4f16.onnx",
-    "onnx/encoder_model_int8.onnx",
-    "onnx/encoder_model_quantized.onnx",
-    "onnx/encoder_model_fp16.onnx",
-    "onnx/encoder_model.onnx",
-];
+const ENCODER_DECODER_SUFFIXES: &[&str] = &["_q4", "_q4f16", "_int8", "_quantized", "_fp16", ""];
+const ENCODER_DECODER_PREFIXES: &[&str] = &["", "onnx/"];
 
-const DECODER_CANDIDATES: &[&str] = &[
-    "decoder_model_merged_q4.onnx",
-    "decoder_model_merged_q4f16.onnx",
-    "decoder_model_merged_int8.onnx",
-    "decoder_model_merged_quantized.onnx",
-    "decoder_model_merged_fp16.onnx",
-    "decoder_model_merged.onnx",
-    "onnx/decoder_model_merged_q4.onnx",
-    "onnx/decoder_model_merged_q4f16.onnx",
-    "onnx/decoder_model_merged_int8.onnx",
-    "onnx/decoder_model_merged_quantized.onnx",
-    "onnx/decoder_model_merged_fp16.onnx",
-    "onnx/decoder_model_merged.onnx",
-];
-
-/// Resolves the `(encoder, decoder)` ONNX file pair inside a Cohere or Whisper directory.
+/// Resolves a matched `(encoder, decoder)` ONNX file pair sharing the same quantization suffix
+/// inside a Cohere or Whisper directory.
 pub(crate) fn find_encoder_decoder_pair(dir: &Path) -> Option<(PathBuf, PathBuf)> {
-    let enc = ENCODER_CANDIDATES
-        .iter()
-        .map(|f| dir.join(f))
-        .find(|p| p.is_file())?;
-    let dec = DECODER_CANDIDATES
-        .iter()
-        .map(|f| dir.join(f))
-        .find(|p| p.is_file())?;
-    Some((enc, dec))
+    for prefix in ENCODER_DECODER_PREFIXES {
+        for suffix in ENCODER_DECODER_SUFFIXES {
+            let enc = dir.join(format!("{prefix}encoder_model{suffix}.onnx"));
+            let dec = dir.join(format!("{prefix}decoder_model_merged{suffix}.onnx"));
+            if enc.is_file() && dec.is_file() {
+                return Some((enc, dec));
+            }
+        }
+    }
+    None
 }
 
 fn read_config_json(dir: &Path) -> Option<serde_json::Value> {

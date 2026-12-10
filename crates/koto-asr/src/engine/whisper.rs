@@ -79,11 +79,11 @@ impl WhisperTurboEngine {
             .map(|id| id as i64)
             .unwrap_or(WHISPER_DEFAULT_NO_TIMESTAMPS_ID);
         let fallback_eos = tokenizer.token_to_id("<|endoftext|>").unwrap_or(cfg.eos_id);
-        let fallback_en = tokenizer.token_to_id("<|en|>").map(|id| id as usize);
+        let fallback_langs = collect_whisper_lang_token_ids(&tokenizer, sot_id, transcribe_id);
         let gen_spec = read_whisper_generation_config(
             &dir.join("generation_config.json"),
             fallback_eos,
-            fallback_en,
+            fallback_langs,
         );
         let punct_tokens = collect_punctuation_token_ids(&tokenizer);
 
@@ -149,6 +149,31 @@ fn read_whisper_config(path: &Path) -> WhisperConfig {
     }
 }
 
+fn collect_whisper_lang_token_ids(
+    tokenizer: &Tokenizer,
+    sot_id: i64,
+    transcribe_id: i64,
+) -> Vec<usize> {
+    let start = (sot_id + 1).max(0) as usize;
+    let end = transcribe_id
+        .min(sot_id + 150)
+        .min(tokenizer.get_vocab_size(true) as i64)
+        .max(start as i64) as usize;
+    let mut langs = Vec::new();
+    for id in start..end {
+        let Some(tok) = tokenizer.id_to_token(id as u32) else {
+            continue;
+        };
+        if let Some(inner) = tok.strip_prefix("<|").and_then(|s| s.strip_suffix("|>"))
+            && (2..=3).contains(&inner.len())
+            && inner.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            langs.push(id);
+        }
+    }
+    langs
+}
+
 struct WhisperGenerationSpec {
     eos_id: u32,
     suppress_tokens: HashSet<usize>,
@@ -159,9 +184,8 @@ struct WhisperGenerationSpec {
 fn read_whisper_generation_config(
     path: &Path,
     fallback_eos: u32,
-    fallback_en: Option<usize>,
+    default_langs: Vec<usize>,
 ) -> WhisperGenerationSpec {
-    let default_langs = fallback_en.into_iter().collect::<Vec<_>>();
     let Ok(raw) = std::fs::read_to_string(path) else {
         return WhisperGenerationSpec {
             eos_id: fallback_eos,

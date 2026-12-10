@@ -90,7 +90,8 @@ pub(crate) fn kv_head_dim(
     (default_heads, default_dim)
 }
 
-/// Reads input mel bin dimension `(1, frames, n_mels)` or `(1, n_mels, frames)` from encoder metadata.
+/// Reads input mel bin dimension `(1, frames, n_mels)` or `(1, n_mels, frames)` from encoder metadata,
+/// bounded to sane acoustic filterbank widths `(40..=256)`.
 pub(crate) fn infer_encoder_mel_bins(session: &Session, mel_axis: usize, fallback: usize) -> usize {
     if let Some(info) = session
         .inputs()
@@ -99,11 +100,11 @@ pub(crate) fn infer_encoder_mel_bins(session: &Session, mel_axis: usize, fallbac
         && let Some(shape) = info.dtype().tensor_shape()
         && let Some(&dim) = shape.get(mel_axis)
         && let Ok(bins) = usize::try_from(dim)
-        && bins > 0
+        && (40..=256).contains(&bins)
     {
         return bins;
     }
-    fallback
+    fallback.clamp(40, 256)
 }
 
 /// Precomputes token IDs whose decoded text contains only non-alphanumeric punctuation/whitespace
@@ -116,7 +117,11 @@ pub(crate) fn collect_punctuation_token_ids(tokenizer: &Tokenizer) -> HashSet<u3
             continue;
         };
         let trimmed = piece.trim();
-        if !trimmed.is_empty() && !trimmed.chars().any(char::is_alphanumeric) {
+        // Exclude incomplete ByteLevel UTF-8 fragments that decode to U+FFFD replacement chars.
+        if !trimmed.is_empty()
+            && !trimmed.contains('\u{FFFD}')
+            && !trimmed.chars().any(char::is_alphanumeric)
+        {
             set.insert(id as u32);
         }
     }
@@ -192,7 +197,7 @@ pub(crate) fn select_next_token(
             fallback_val = v;
             fallback_id = idx;
         }
-        if !is_repetition_blocked(generated, idx as u32, punct_tokens) && v > best_val {
+        if v > best_val && !is_repetition_blocked(generated, idx as u32, punct_tokens) {
             best_val = v;
             best_id = Some(idx);
         }
