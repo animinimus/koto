@@ -68,4 +68,4 @@ All models were evaluated using Koto's target inference stack (`ort 2.0.0-rc.15`
 4. **Low-end / Streaming slots:**
    * Keep **`Parakeet Realtime 120M`** (defaulting to **CPU**, which is >2x faster than DirectML for 160 ms streaming chunks!) for lightweight English live captions.
    * For CPU-only / ultra-low-RAM machines, **`Parakeet Redux` (CPU-only, ~397 MB)** or VAD-trimmed **`Moonshine Base` (~63.6 MB)** are viable options depending on whether 25-language coverage or minimal download size matters more.
-5. **Keep `Custom Local ONNX`** for power users who want >1 GB models (`Cohere Transcribe 2 (2B)`, `Nemotron 0.6B FP32/INT8`, `Qwen3-ASR`, etc.).
+5. **Keep `Custom Local ONNX`** for power users who want >1 GB models from supported families (`Cohere Transcribe 2 (2B)`, `Nemotron 0.6B FP32/INT8`, etc.).

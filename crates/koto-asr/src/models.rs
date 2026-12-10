@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub enum ModelId {
     #[default]
     CohereNanoQ4,
+    #[serde(alias = "parakeet-tdt-v3-int8")]
     ParakeetUltraInt8,
     WhisperTurboQ4,
     ParakeetRedux,
@@ -203,7 +204,25 @@ impl AsrSettings {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        Self::from_persisted_json(&raw, &models_root_dir())
+    }
+
+    fn from_persisted_json(raw: &str, models_root: &Path) -> Self {
+        let legacy_tdt_dir = models_root.join("parakeet-tdt-0.6b-v3-int8");
+        let parsed_raw = serde_json::from_str::<serde_json::Value>(raw).ok();
+        let mut settings: Self = serde_json::from_str(raw).unwrap_or_default();
+        if parsed_raw
+            .as_ref()
+            .and_then(|v| v.get("active_model"))
+            .and_then(|v| v.as_str())
+            == Some("parakeet-tdt-v3-int8")
+            && settings.custom_model_dir.is_none()
+            && detect_model_kind(&legacy_tdt_dir).is_some()
+        {
+            settings.active_model = ModelId::CustomLocal;
+            settings.custom_model_dir = Some(legacy_tdt_dir.to_string_lossy().into_owned());
+        }
+        settings
     }
 
     pub fn save(&self) -> Result<()> {
@@ -383,6 +402,37 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let parsed: AsrSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, s);
+    }
+
+    #[test]
+    fn legacy_tdt_v3_setting_preserves_preferences_and_migrates_installed_dir() {
+        let base = std::env::temp_dir().join(format!("koto_asr_mig_{}", std::process::id()));
+        let legacy_dir = base.join("parakeet-tdt-0.6b-v3-int8");
+        fs::create_dir_all(&legacy_dir).unwrap();
+
+        let raw = r#"{
+            "active_model": "parakeet-tdt-v3-int8",
+            "execution_mode": "cpu",
+            "live_preview": false
+        }"#;
+        let parsed_missing = AsrSettings::from_persisted_json(raw, &base);
+        assert_eq!(parsed_missing.active_model, ModelId::ParakeetUltraInt8);
+        assert_eq!(parsed_missing.execution_mode, ExecutionMode::Cpu);
+        assert!(!parsed_missing.live_preview);
+
+        fs::write(legacy_dir.join("encoder-model.int8.onnx"), b"x").unwrap();
+        fs::write(legacy_dir.join("decoder_joint-model.int8.onnx"), b"x").unwrap();
+        fs::write(legacy_dir.join("vocab.txt"), b"x").unwrap();
+        let parsed_installed = AsrSettings::from_persisted_json(raw, &base);
+        assert_eq!(parsed_installed.active_model, ModelId::CustomLocal);
+        assert_eq!(
+            parsed_installed.custom_model_dir.as_deref(),
+            Some(legacy_dir.to_string_lossy().as_ref())
+        );
+        assert_eq!(parsed_installed.execution_mode, ExecutionMode::Cpu);
+        assert!(!parsed_installed.live_preview);
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

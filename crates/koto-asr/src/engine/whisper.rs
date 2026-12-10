@@ -198,10 +198,29 @@ impl SpeechEngine for WhisperTurboEngine {
     }
 
     fn transcribe_utterance(&mut self, samples_16k: &[f32]) -> Result<String> {
+        const WINDOW_SAMPLES: usize = 480_000;
         if samples_16k.len() < 320 {
             return Ok(String::new());
         }
 
+        let mut parts = Vec::new();
+        for chunk in samples_16k.chunks(WINDOW_SAMPLES) {
+            if chunk.len() < 320 {
+                continue;
+            }
+            let text = self.transcribe_window(chunk)?;
+            if !text.is_empty() {
+                parts.push(text);
+            }
+        }
+        Ok(parts.join(" "))
+    }
+
+    fn reset(&mut self) {}
+}
+
+impl WhisperTurboEngine {
+    fn transcribe_window(&mut self, samples_16k: &[f32]) -> Result<String> {
         let mel = whisper_log_mel(samples_16k);
         let enc_out = self.encoder.run(ort::inputs![
             "input_features" => TensorRef::from_array_view(&mel)?,
@@ -343,6 +362,4 @@ impl SpeechEngine for WhisperTurboEngine {
             .map_err(|e| anyhow::anyhow!("Whisper decode failed: {e}"))?;
         Ok(clean_transcript(&decoded))
     }
-
-    fn reset(&mut self) {}
 }
