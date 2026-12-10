@@ -4,6 +4,11 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+mod detect;
+
+pub(crate) use detect::find_encoder_decoder_pair;
+pub use detect::{DetectedModelKind, detect_model_kind};
+
 /// Supported local speech recognition model slots (all catalog options are < 1 GB).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -236,15 +241,6 @@ impl AsrSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DetectedModelKind {
-    ParakeetEou,
-    Nemotron,
-    ParakeetTdt,
-    CohereNano,
-    WhisperTurbo,
-}
-
 pub fn koto_data_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -279,67 +275,6 @@ pub fn model_dir_for(id: ModelId, custom_dir: Option<&str>) -> Option<PathBuf> {
             .map(PathBuf::from),
         _ => Some(models_root_dir().join(id.dir_name())),
     }
-}
-
-fn read_model_type(dir: &Path) -> Option<String> {
-    let raw = fs::read_to_string(dir.join("config.json")).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    val.get("model_type")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-}
-
-/// Detects which supported ONNX speech architecture is present inside `dir`.
-pub fn detect_model_kind(dir: &Path) -> Option<DetectedModelKind> {
-    if !dir.is_dir() {
-        return None;
-    }
-
-    let has_stream_pair =
-        dir.join("encoder.onnx").is_file() && dir.join("decoder_joint.onnx").is_file();
-    if has_stream_pair && dir.join("tokenizer.json").is_file() {
-        return Some(DetectedModelKind::ParakeetEou);
-    }
-    if has_stream_pair && dir.join("tokenizer.model").is_file() {
-        return Some(DetectedModelKind::Nemotron);
-    }
-
-    let has_vocab = dir.join("vocab.txt").is_file();
-    let has_tdt_encoder = dir.join("encoder-model.onnx").is_file()
-        || dir.join("encoder-model.int8.onnx").is_file()
-        || dir.join("encoder.onnx").is_file();
-    let has_tdt_decoder = dir.join("decoder_joint-model.onnx").is_file()
-        || dir.join("decoder_joint-model.int8.onnx").is_file()
-        || dir.join("decoder_joint.onnx").is_file()
-        || dir.join("decoder-model.onnx").is_file();
-    if has_vocab && has_tdt_encoder && has_tdt_decoder {
-        return Some(DetectedModelKind::ParakeetTdt);
-    }
-
-    let has_enc_dec_onnx = (dir.join("encoder_model_q4.onnx").is_file()
-        || dir.join("encoder_model.onnx").is_file())
-        && (dir.join("decoder_model_merged_q4.onnx").is_file()
-            || dir.join("decoder_model_merged.onnx").is_file())
-        && dir.join("tokenizer.json").is_file();
-    if has_enc_dec_onnx {
-        match read_model_type(dir).as_deref() {
-            Some("cohere_asr_v2") => return Some(DetectedModelKind::CohereNano),
-            Some("whisper") if dir.join("generation_config.json").is_file() => {
-                return Some(DetectedModelKind::WhisperTurbo);
-            }
-            _ => {}
-        }
-        if dir.join("generation_config.json").is_file() {
-            return Some(DetectedModelKind::WhisperTurbo);
-        }
-        if dir.join("encoder_model_q4.onnx_data").is_file()
-            && dir.join("decoder_model_merged_q4.onnx_data").is_file()
-        {
-            return Some(DetectedModelKind::CohereNano);
-        }
-    }
-
-    None
 }
 
 pub fn is_model_installed(id: ModelId, custom_dir: Option<&str>) -> bool {
@@ -431,67 +366,6 @@ mod tests {
         );
         assert_eq!(parsed_installed.execution_mode, ExecutionMode::Cpu);
         assert!(!parsed_installed.live_preview);
-
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn detect_model_kind_recognizes_all_layouts() {
-        let base = std::env::temp_dir().join(format!("koto_asr_test_{}", std::process::id()));
-        let eou = base.join("eou");
-        let nemo = base.join("nemo");
-        let tdt = base.join("tdt");
-        let cohere = base.join("cohere");
-        let whisper = base.join("whisper");
-        for d in [&eou, &nemo, &tdt, &cohere, &whisper] {
-            fs::create_dir_all(d).unwrap();
-        }
-
-        fs::write(eou.join("encoder.onnx"), b"x").unwrap();
-        fs::write(eou.join("decoder_joint.onnx"), b"x").unwrap();
-        fs::write(eou.join("tokenizer.json"), b"x").unwrap();
-        assert_eq!(
-            detect_model_kind(&eou),
-            Some(DetectedModelKind::ParakeetEou)
-        );
-
-        fs::write(nemo.join("encoder.onnx"), b"x").unwrap();
-        fs::write(nemo.join("decoder_joint.onnx"), b"x").unwrap();
-        fs::write(nemo.join("tokenizer.model"), b"x").unwrap();
-        assert_eq!(detect_model_kind(&nemo), Some(DetectedModelKind::Nemotron));
-
-        fs::write(tdt.join("encoder-model.int8.onnx"), b"x").unwrap();
-        fs::write(tdt.join("decoder_joint-model.int8.onnx"), b"x").unwrap();
-        fs::write(tdt.join("vocab.txt"), b"x").unwrap();
-        assert_eq!(
-            detect_model_kind(&tdt),
-            Some(DetectedModelKind::ParakeetTdt)
-        );
-
-        fs::write(cohere.join("encoder_model_q4.onnx"), b"x").unwrap();
-        fs::write(cohere.join("encoder_model_q4.onnx_data"), b"x").unwrap();
-        fs::write(cohere.join("decoder_model_merged_q4.onnx"), b"x").unwrap();
-        fs::write(cohere.join("decoder_model_merged_q4.onnx_data"), b"x").unwrap();
-        fs::write(cohere.join("tokenizer.json"), b"x").unwrap();
-        fs::write(
-            cohere.join("config.json"),
-            br#"{"model_type":"cohere_asr_v2"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            detect_model_kind(&cohere),
-            Some(DetectedModelKind::CohereNano)
-        );
-
-        fs::write(whisper.join("encoder_model_q4.onnx"), b"x").unwrap();
-        fs::write(whisper.join("decoder_model_merged_q4.onnx"), b"x").unwrap();
-        fs::write(whisper.join("tokenizer.json"), b"x").unwrap();
-        fs::write(whisper.join("generation_config.json"), b"{}").unwrap();
-        fs::write(whisper.join("config.json"), br#"{"model_type":"whisper"}"#).unwrap();
-        assert_eq!(
-            detect_model_kind(&whisper),
-            Some(DetectedModelKind::WhisperTurbo)
-        );
 
         let _ = fs::remove_dir_all(&base);
     }

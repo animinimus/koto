@@ -30,6 +30,8 @@ pub fn shared_ort_environment() -> Result<Environment> {
 pub const VAD_FRAME_SAMPLES: usize = 512;
 const SILERO_CONTEXT_SAMPLES: usize = 64;
 const DEFAULT_PRE_ROLL_MS: u32 = 350;
+/// Maximum trailing silence frames (~160 ms) kept after speech ends so CMVN isn't skewed by dead air.
+const MAX_TRAILING_SILENCE_FRAMES: usize = 5;
 
 /// Events emitted by [`VadSegmenter`] as 16 kHz mono audio flows through it.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,7 +50,7 @@ pub struct VadConfig {
     pub speech_threshold: f32,
     /// Consecutive speech frames required to trigger `SpeechStart` (prevents transient clicks).
     pub min_speech_frames: usize,
-    /// Consecutive non-speech frames before emitting `SpeechEnd` (~22 * 32 ms = ~700 ms).
+    /// Consecutive non-speech frames before emitting `SpeechEnd` (~28 * 32 ms = ~896 ms).
     pub hangover_silence_frames: usize,
     /// Fallback RMS energy threshold when Silero VAD ONNX has not been loaded yet.
     pub fallback_rms_threshold: f32,
@@ -59,7 +61,7 @@ impl Default for VadConfig {
         Self {
             speech_threshold: 0.45,
             min_speech_frames: 2,
-            hangover_silence_frames: 22,
+            hangover_silence_frames: 28,
             fallback_rms_threshold: 0.012,
         }
     }
@@ -202,6 +204,7 @@ pub struct VadSegmenter {
     vad: Option<SileroVad>,
     pre_roll: PreRollRingBuffer,
     pending_frame: Vec<f32>,
+    hangover_tail: Vec<f32>,
     in_speech: bool,
     speech_streak: usize,
     silence_streak: usize,
@@ -215,6 +218,7 @@ impl VadSegmenter {
             vad,
             pre_roll: PreRollRingBuffer::for_duration_ms(TARGET_SAMPLE_RATE, DEFAULT_PRE_ROLL_MS),
             pending_frame: Vec::with_capacity(VAD_FRAME_SAMPLES * 2),
+            hangover_tail: Vec::with_capacity(VAD_FRAME_SAMPLES * 8),
             in_speech: false,
             speech_streak: 0,
             silence_streak: 0,
@@ -241,6 +245,7 @@ impl VadSegmenter {
     pub fn reset(&mut self) {
         self.pre_roll.clear();
         self.pending_frame.clear();
+        self.hangover_tail.clear();
         self.in_speech = false;
         self.speech_streak = 0;
         self.silence_streak = 0;
@@ -250,9 +255,20 @@ impl VadSegmenter {
         }
     }
 
+    fn emit_capped_hangover_tail(&mut self, events: &mut Vec<VadEvent>) {
+        if self.hangover_tail.is_empty() {
+            return;
+        }
+        let max_tail_samples = MAX_TRAILING_SILENCE_FRAMES * VAD_FRAME_SAMPLES;
+        let keep = self.hangover_tail.len().min(max_tail_samples);
+        events.push(VadEvent::SpeechAudio(self.hangover_tail[..keep].to_vec()));
+        self.hangover_tail.clear();
+    }
+
     /// Forces an open speech segment to close (e.g. when the user pauses the microphone).
     pub fn flush_end(&mut self, events: &mut Vec<VadEvent>) {
         if self.in_speech {
+            self.emit_capped_hangover_tail(events);
             self.in_speech = false;
             self.speech_streak = 0;
             self.silence_streak = 0;
@@ -260,6 +276,7 @@ impl VadSegmenter {
         }
         self.pre_roll.clear();
         self.pending_frame.clear();
+        self.hangover_tail.clear();
     }
 
     /// Feeds 16 kHz mono audio and appends any speech transition events to `events`.
@@ -292,12 +309,19 @@ impl VadSegmenter {
                     self.speech_streak = 0;
                 }
             } else {
-                events.push(VadEvent::SpeechAudio(frame.to_vec()));
                 if is_speech_frame {
+                    if !self.hangover_tail.is_empty() {
+                        events.push(VadEvent::SpeechAudio(std::mem::take(
+                            &mut self.hangover_tail,
+                        )));
+                    }
+                    events.push(VadEvent::SpeechAudio(frame.to_vec()));
                     self.silence_streak = 0;
                 } else {
+                    self.hangover_tail.extend_from_slice(&frame);
                     self.silence_streak += 1;
                     if self.silence_streak >= self.config.hangover_silence_frames {
+                        self.emit_capped_hangover_tail(events);
                         self.in_speech = false;
                         self.speech_streak = 0;
                         self.silence_streak = 0;
@@ -373,5 +397,51 @@ mod tests {
         let env_a = shared_ort_environment().expect("first init");
         let env_b = shared_ort_environment().expect("second reuse");
         let _ = (env_a, env_b);
+    }
+
+    #[test]
+    fn segmenter_caps_trailing_hangover_silence_and_preserves_mid_pause() {
+        let cfg = VadConfig {
+            min_speech_frames: 2,
+            hangover_silence_frames: 10,
+            fallback_rms_threshold: 0.05,
+            ..Default::default()
+        };
+        let mut seg = VadSegmenter::new(cfg, None);
+        let mut events = Vec::new();
+
+        // Start speech, pause briefly (4 frames < 10), then resume speech -> all 4 pause frames preserved.
+        seg.push_samples(&vec![0.25_f32; VAD_FRAME_SAMPLES * 2], &mut events);
+        events.clear();
+        seg.push_samples(&vec![0.0_f32; VAD_FRAME_SAMPLES * 4], &mut events);
+        assert!(
+            events.is_empty(),
+            "hangover frames should buffer until resume or end"
+        );
+        seg.push_samples(&vec![0.25_f32; VAD_FRAME_SAMPLES], &mut events);
+        let audio_samples: usize = events
+            .iter()
+            .filter_map(|e| match e {
+                VadEvent::SpeechAudio(s) => Some(s.len()),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(audio_samples, VAD_FRAME_SAMPLES * 5);
+
+        // Long silence (10 frames) triggers SpeechEnd but caps emitted tail at MAX_TRAILING_SILENCE_FRAMES (5).
+        events.clear();
+        seg.push_samples(&vec![0.0_f32; VAD_FRAME_SAMPLES * 10], &mut events);
+        let tail_samples: usize = events
+            .iter()
+            .filter_map(|e| match e {
+                VadEvent::SpeechAudio(s) => Some(s.len()),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(
+            tail_samples,
+            VAD_FRAME_SAMPLES * MAX_TRAILING_SILENCE_FRAMES
+        );
+        assert!(matches!(events.last(), Some(VadEvent::SpeechEnd)));
     }
 }

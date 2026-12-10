@@ -15,7 +15,10 @@ use crate::models::{
 use crate::worker::{EngineLoadState, SharedAsr, UtteranceRecord, WorkerCommand};
 
 const MAX_COMMITTED_HISTORY: usize = 64;
+const SOFT_SPLIT_UTTERANCE_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 24;
 const MAX_UTTERANCE_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 30;
+const MIN_INFERENCE_SAMPLES: usize = TARGET_SAMPLE_RATE as usize / 6;
+const MIN_INFERENCE_PEAK: f32 = 0.003;
 const NON_STREAMING_PREVIEW_MIN_SAMPLES: usize = 16_000;
 const NON_STREAMING_PREVIEW_INTERVAL: Duration = Duration::from_millis(700);
 
@@ -114,9 +117,22 @@ fn finalize_utterance_text(
         }
         loaded.engine.reset();
     }
+    let peak = pcm.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+    if pcm.len() < MIN_INFERENCE_SAMPLES || peak < MIN_INFERENCE_PEAK {
+        loaded.engine.reset();
+        return String::new();
+    }
     let text = loaded.engine.transcribe_utterance(pcm).unwrap_or_default();
     loaded.engine.reset();
     text
+}
+
+fn chunk_is_low_energy(chunk: &[f32]) -> bool {
+    if chunk.is_empty() {
+        return true;
+    }
+    let sum_sq: f32 = chunk.iter().map(|&s| s * s).sum();
+    (sum_sq / chunk.len() as f32).sqrt() < 0.012
 }
 
 fn commit_utterance(
@@ -383,8 +399,11 @@ fn process_vad_events(
                     }
                 }
 
-                // Bound utterance memory and TDT preview cost if VAD sees continuous speech/noise.
-                if utterance.pcm.len() >= MAX_UTTERANCE_SAMPLES {
+                // Bound utterance memory and preview cost, preferring a low-energy pause boundary
+                // after 24s before enforcing the 30s hard ceiling so words aren't cut mid-syllable.
+                let soft_split = utterance.pcm.len() >= SOFT_SPLIT_UTTERANCE_SAMPLES
+                    && chunk_is_low_energy(&chunk);
+                if soft_split || utterance.pcm.len() >= MAX_UTTERANCE_SAMPLES {
                     commit_utterance(shared, engine, utterance, vad.last_probability(), true);
                     if *pending_reload {
                         *pending_reload = false;
