@@ -13,8 +13,9 @@ pub enum DetectedModelKind {
 const ENCODER_DECODER_SUFFIXES: &[&str] = &["_q4", "_q4f16", "_int8", "_quantized", "_fp16", ""];
 const ENCODER_DECODER_PREFIXES: &[&str] = &["", "onnx/"];
 
-/// Resolves a matched `(encoder, decoder)` ONNX file pair sharing the same quantization suffix
-/// inside a Cohere or Whisper directory.
+/// Resolves an `(encoder, decoder)` ONNX file pair inside a Cohere or Whisper directory,
+/// preferring a matching quantization suffix first and falling back to independent resolution
+/// for hybrid/mixed-precision exports.
 pub(crate) fn find_encoder_decoder_pair(dir: &Path) -> Option<(PathBuf, PathBuf)> {
     for prefix in ENCODER_DECODER_PREFIXES {
         for suffix in ENCODER_DECODER_SUFFIXES {
@@ -25,7 +26,19 @@ pub(crate) fn find_encoder_decoder_pair(dir: &Path) -> Option<(PathBuf, PathBuf)
             }
         }
     }
-    None
+
+    let find_first = |stem: &str| {
+        ENCODER_DECODER_PREFIXES.iter().find_map(|prefix| {
+            ENCODER_DECODER_SUFFIXES.iter().find_map(|suffix| {
+                let candidate = dir.join(format!("{prefix}{stem}{suffix}.onnx"));
+                candidate.is_file().then_some(candidate)
+            })
+        })
+    };
+    Some((
+        find_first("encoder_model")?,
+        find_first("decoder_model_merged")?,
+    ))
 }
 
 fn read_config_json(dir: &Path) -> Option<serde_json::Value> {
@@ -161,6 +174,21 @@ mod tests {
         .unwrap();
         assert_eq!(
             detect_model_kind(&custom_whisper),
+            Some(DetectedModelKind::WhisperTurbo)
+        );
+
+        let mixed_whisper = base.join("mixed_whisper");
+        fs::create_dir_all(&mixed_whisper).unwrap();
+        fs::write(mixed_whisper.join("encoder_model.onnx"), b"x").unwrap();
+        fs::write(mixed_whisper.join("decoder_model_merged_q4.onnx"), b"x").unwrap();
+        fs::write(mixed_whisper.join("tokenizer.json"), b"x").unwrap();
+        fs::write(
+            mixed_whisper.join("config.json"),
+            br#"{"model_type":"whisper"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            detect_model_kind(&mixed_whisper),
             Some(DetectedModelKind::WhisperTurbo)
         );
 
