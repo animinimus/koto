@@ -343,7 +343,7 @@ mod tests {
         }
 
         let applied = shared.activate_downloaded_model_if_unmodified(
-            ModelId::ParakeetTdtV3Int8,
+            ModelId::ParakeetRedux,
             rev_at_start,
             false,
         );
@@ -351,12 +351,9 @@ mod tests {
         assert_eq!(shared.settings().active_model, ModelId::ParakeetUltraInt8);
 
         let rev_now = shared.selection_revision();
-        let applied_now = shared.activate_downloaded_model_if_unmodified(
-            ModelId::ParakeetTdtV3Int8,
-            rev_now,
-            false,
-        );
+        let applied_now =
+            shared.activate_downloaded_model_if_unmodified(ModelId::ParakeetRedux, rev_now, false);
         assert!(applied_now);
-        assert_eq!(shared.settings().active_model, ModelId::ParakeetTdtV3Int8);
+        assert_eq!(shared.settings().active_model, ModelId::ParakeetRedux);
     }
 }

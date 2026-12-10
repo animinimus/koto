@@ -8,7 +8,8 @@ mod worker;
 
 pub use download::{DownloadManager, DownloadStatus};
 pub use engine::{
-    LoadedEngine, NemotronEngine, ParakeetEouEngine, ParakeetTdtEngine, SpeechEngine, load_engine,
+    CohereNanoEngine, LoadedEngine, NemotronEngine, ParakeetEouEngine, ParakeetTdtEngine,
+    SpeechEngine, WhisperTurboEngine, load_engine,
 };
 pub use models::{
     AsrSettings, DetectedModelKind, ExecutionMode, ModelDescriptor, ModelId, delete_model,

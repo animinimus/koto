@@ -9,84 +9,132 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "kebab-case")]
 pub enum ModelId {
     #[default]
-    ParakeetRealtime120m,
-    ParakeetTdtV3Int8,
+    CohereNanoQ4,
     ParakeetUltraInt8,
+    WhisperTurboQ4,
+    ParakeetRedux,
+    ParakeetRealtime120m,
     CustomLocal,
 }
 
 impl ModelId {
-    pub const ALL_CATALOG: [ModelId; 3] = [
-        ModelId::ParakeetRealtime120m,
-        ModelId::ParakeetTdtV3Int8,
+    pub const ALL_CATALOG: [ModelId; 5] = [
+        ModelId::CohereNanoQ4,
         ModelId::ParakeetUltraInt8,
+        ModelId::WhisperTurboQ4,
+        ModelId::ParakeetRedux,
+        ModelId::ParakeetRealtime120m,
     ];
 
     pub fn dir_name(self) -> &'static str {
         match self {
-            ModelId::ParakeetRealtime120m => "realtime_eou_120m-v1-onnx",
-            ModelId::ParakeetTdtV3Int8 => "parakeet-tdt-0.6b-v3-int8",
+            ModelId::CohereNanoQ4 => "cohere-transcribe-2.0-nano-q4",
             ModelId::ParakeetUltraInt8 => "parakeet-ultra-0.6b-int8",
+            ModelId::WhisperTurboQ4 => "whisper-large-v3-turbo-q4",
+            ModelId::ParakeetRedux => "parakeet-redux-onnx",
+            ModelId::ParakeetRealtime120m => "realtime_eou_120m-v1-onnx",
             ModelId::CustomLocal => "custom-local",
         }
     }
 
     pub fn descriptor(self) -> ModelDescriptor {
         match self {
-            ModelId::ParakeetRealtime120m => ModelDescriptor {
+            ModelId::CohereNanoQ4 => ModelDescriptor {
                 id: self,
-                title: "Parakeet Realtime 120M",
-                badge: "Recommended · Live",
-                subtitle: "Fast cache-aware live streaming under 500 MB with low latency.",
-                languages: "English",
-                size_hint: "~490 MB",
-                is_streaming: true,
-                hf_repo: "altunenes/parakeet-rs",
-                hf_subdir: "realtime_eou_120m-v1-onnx",
-                include_only: None,
-            },
-            ModelId::ParakeetTdtV3Int8 => ModelDescriptor {
-                id: self,
-                title: "Parakeet TDT 0.6B v3 (INT8)",
-                badge: "25 Langs · Punctuated",
-                subtitle: "Quantized FastConformer-TDT with native punctuation & capitalization.",
-                languages: "25 European",
-                size_hint: "~650 MB",
+                title: "Cohere Transcribe 2 Nano (Q4)",
+                badge: "Default · Clean Mode",
+                subtitle: "Auto-cleans filler words with fast CPU speed across 14 global languages.",
+                languages: "14 Global (EN, EU, CJK, VI, AR)",
+                size_hint: "~520 MB",
                 is_streaming: false,
-                hf_repo: "istupakov/parakeet-tdt-0.6b-v3-onnx",
+                prefers_cpu_in_auto: true,
+                hf_repo: "onnx-community/cohere-transcribe-2.0-nano-ONNX",
                 hf_subdir: "",
                 include_only: Some(&[
-                    "encoder-model.int8.onnx",
-                    "decoder_joint-model.int8.onnx",
-                    "vocab.txt",
+                    "onnx/encoder_model_q4.onnx",
+                    "onnx/encoder_model_q4.onnx_data",
+                    "onnx/decoder_model_merged_q4.onnx",
+                    "onnx/decoder_model_merged_q4.onnx_data",
+                    "tokenizer.json",
                     "config.json",
                 ]),
             },
             ModelId::ParakeetUltraInt8 => ModelDescriptor {
                 id: self,
                 title: "Parakeet Ultra 0.6B (INT8)",
-                badge: "High Accuracy",
-                subtitle: "Post-trained TDT v3 tuned for accents, noise, and long-form speech.",
+                badge: "25 EU · High Accuracy",
+                subtitle: "Post-trained TDT tuned for accents, noisy mics, and European speech.",
                 languages: "25 European",
-                size_hint: "~890 MB",
+                size_hint: "~892 MB",
                 is_streaming: false,
+                prefers_cpu_in_auto: false,
                 hf_repo: "wothers/parakeet-tdt-0.6b-ultra-onnx-int8",
                 hf_subdir: "",
                 include_only: Some(&[
                     "encoder-model.int8.onnx",
                     "decoder_joint-model.int8.onnx",
                     "vocab.txt",
+                ]),
+            },
+            ModelId::WhisperTurboQ4 => ModelDescriptor {
+                id: self,
+                title: "Whisper Large-v3-Turbo (Q4)",
+                badge: "99+ Langs",
+                subtitle: "Broadest global fallback (best on systems with GPU acceleration).",
+                languages: "99+ Global",
+                size_hint: "~726 MB",
+                is_streaming: false,
+                prefers_cpu_in_auto: false,
+                hf_repo: "onnx-community/whisper-large-v3-turbo",
+                hf_subdir: "",
+                include_only: Some(&[
+                    "onnx/encoder_model_q4.onnx",
+                    "onnx/decoder_model_merged_q4.onnx",
+                    "tokenizer.json",
+                    "generation_config.json",
                     "config.json",
                 ]),
+            },
+            ModelId::ParakeetRedux => ModelDescriptor {
+                id: self,
+                title: "Parakeet Redux (1.58-bit)",
+                badge: "Low-End · CPU",
+                subtitle: "Compact ternary TDT model for CPU-only laptops across 25 EU languages.",
+                languages: "25 European",
+                size_hint: "~397 MB",
+                is_streaming: false,
+                prefers_cpu_in_auto: true,
+                hf_repo: "eschmidbauer/parakeet-redux-onnx",
+                hf_subdir: "",
+                include_only: Some(&[
+                    "encoder-model.onnx",
+                    "decoder_joint-model.onnx",
+                    "vocab.txt",
+                    "config.json",
+                ]),
+            },
+            ModelId::ParakeetRealtime120m => ModelDescriptor {
+                id: self,
+                title: "Parakeet Realtime 120M",
+                badge: "Live Stream",
+                subtitle: "Fast cache-aware English live streaming under 500 MB with low latency.",
+                languages: "English",
+                size_hint: "~460 MB",
+                is_streaming: true,
+                prefers_cpu_in_auto: true,
+                hf_repo: "altunenes/parakeet-rs",
+                hf_subdir: "realtime_eou_120m-v1-onnx",
+                include_only: None,
             },
             ModelId::CustomLocal => ModelDescriptor {
                 id: self,
                 title: "Custom Local ONNX",
                 badge: "Local Folder",
-                subtitle: "Load your own Parakeet EOU, Nemotron, or Parakeet TDT directory.",
+                subtitle: "Load your own Parakeet, Nemotron, Cohere, or Whisper ONNX directory.",
                 languages: "Model-defined",
                 size_hint: "Local",
                 is_streaming: false,
+                prefers_cpu_in_auto: false,
                 hf_repo: "",
                 hf_subdir: "",
                 include_only: None,
@@ -104,6 +152,7 @@ pub struct ModelDescriptor {
     pub languages: &'static str,
     pub size_hint: &'static str,
     pub is_streaming: bool,
+    pub prefers_cpu_in_auto: bool,
     pub hf_repo: &'static str,
     pub hf_subdir: &'static str,
     pub include_only: Option<&'static [&'static str]>,
@@ -121,17 +170,8 @@ pub enum ExecutionMode {
 impl ExecutionMode {
     pub fn label(self) -> &'static str {
         match self {
-            ExecutionMode::AutoDirectMl => {
-                #[cfg(target_os = "macos")]
-                {
-                    "Auto (CoreML)"
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    "Auto (DirectML)"
-                }
-            }
-            ExecutionMode::Cpu => "CPU",
+            ExecutionMode::AutoDirectMl => "Auto (Recommended)",
+            ExecutionMode::Cpu => "CPU Only",
         }
     }
 }
@@ -149,7 +189,7 @@ pub struct AsrSettings {
 impl Default for AsrSettings {
     fn default() -> Self {
         Self {
-            active_model: ModelId::ParakeetRealtime120m,
+            active_model: ModelId::CohereNanoQ4,
             execution_mode: ExecutionMode::AutoDirectMl,
             live_preview: true,
             custom_model_dir: None,
@@ -182,6 +222,8 @@ pub enum DetectedModelKind {
     ParakeetEou,
     Nemotron,
     ParakeetTdt,
+    CohereNano,
+    WhisperTurbo,
 }
 
 pub fn koto_data_dir() -> PathBuf {
@@ -220,7 +262,15 @@ pub fn model_dir_for(id: ModelId, custom_dir: Option<&str>) -> Option<PathBuf> {
     }
 }
 
-/// Detects whether a directory contains a valid Parakeet EOU, Nemotron, or Parakeet TDT ONNX bundle.
+fn read_model_type(dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(dir.join("config.json")).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    val.get("model_type")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
+/// Detects which supported ONNX speech architecture is present inside `dir`.
 pub fn detect_model_kind(dir: &Path) -> Option<DetectedModelKind> {
     if !dir.is_dir() {
         return None;
@@ -236,15 +286,38 @@ pub fn detect_model_kind(dir: &Path) -> Option<DetectedModelKind> {
     }
 
     let has_vocab = dir.join("vocab.txt").is_file();
-    let has_encoder = dir.join("encoder-model.onnx").is_file()
+    let has_tdt_encoder = dir.join("encoder-model.onnx").is_file()
         || dir.join("encoder-model.int8.onnx").is_file()
         || dir.join("encoder.onnx").is_file();
-    let has_decoder = dir.join("decoder_joint-model.onnx").is_file()
+    let has_tdt_decoder = dir.join("decoder_joint-model.onnx").is_file()
         || dir.join("decoder_joint-model.int8.onnx").is_file()
         || dir.join("decoder_joint.onnx").is_file()
         || dir.join("decoder-model.onnx").is_file();
-    if has_vocab && has_encoder && has_decoder {
+    if has_vocab && has_tdt_encoder && has_tdt_decoder {
         return Some(DetectedModelKind::ParakeetTdt);
+    }
+
+    let has_enc_dec_onnx = (dir.join("encoder_model_q4.onnx").is_file()
+        || dir.join("encoder_model.onnx").is_file())
+        && (dir.join("decoder_model_merged_q4.onnx").is_file()
+            || dir.join("decoder_model_merged.onnx").is_file())
+        && dir.join("tokenizer.json").is_file();
+    if has_enc_dec_onnx {
+        match read_model_type(dir).as_deref() {
+            Some("cohere_asr_v2") => return Some(DetectedModelKind::CohereNano),
+            Some("whisper") if dir.join("generation_config.json").is_file() => {
+                return Some(DetectedModelKind::WhisperTurbo);
+            }
+            _ => {}
+        }
+        if dir.join("generation_config.json").is_file() {
+            return Some(DetectedModelKind::WhisperTurbo);
+        }
+        if dir.join("encoder_model_q4.onnx_data").is_file()
+            && dir.join("decoder_model_merged_q4.onnx_data").is_file()
+        {
+            return Some(DetectedModelKind::CohereNano);
+        }
     }
 
     None
@@ -318,11 +391,11 @@ mod tests {
         let eou = base.join("eou");
         let nemo = base.join("nemo");
         let tdt = base.join("tdt");
-        let tdt_alt = base.join("tdt_alt");
-        fs::create_dir_all(&eou).unwrap();
-        fs::create_dir_all(&nemo).unwrap();
-        fs::create_dir_all(&tdt).unwrap();
-        fs::create_dir_all(&tdt_alt).unwrap();
+        let cohere = base.join("cohere");
+        let whisper = base.join("whisper");
+        for d in [&eou, &nemo, &tdt, &cohere, &whisper] {
+            fs::create_dir_all(d).unwrap();
+        }
 
         fs::write(eou.join("encoder.onnx"), b"x").unwrap();
         fs::write(eou.join("decoder_joint.onnx"), b"x").unwrap();
@@ -345,12 +418,29 @@ mod tests {
             Some(DetectedModelKind::ParakeetTdt)
         );
 
-        fs::write(tdt_alt.join("encoder-model.int8.onnx"), b"x").unwrap();
-        fs::write(tdt_alt.join("decoder-model.onnx"), b"x").unwrap();
-        fs::write(tdt_alt.join("vocab.txt"), b"x").unwrap();
+        fs::write(cohere.join("encoder_model_q4.onnx"), b"x").unwrap();
+        fs::write(cohere.join("encoder_model_q4.onnx_data"), b"x").unwrap();
+        fs::write(cohere.join("decoder_model_merged_q4.onnx"), b"x").unwrap();
+        fs::write(cohere.join("decoder_model_merged_q4.onnx_data"), b"x").unwrap();
+        fs::write(cohere.join("tokenizer.json"), b"x").unwrap();
+        fs::write(
+            cohere.join("config.json"),
+            br#"{"model_type":"cohere_asr_v2"}"#,
+        )
+        .unwrap();
         assert_eq!(
-            detect_model_kind(&tdt_alt),
-            Some(DetectedModelKind::ParakeetTdt)
+            detect_model_kind(&cohere),
+            Some(DetectedModelKind::CohereNano)
+        );
+
+        fs::write(whisper.join("encoder_model_q4.onnx"), b"x").unwrap();
+        fs::write(whisper.join("decoder_model_merged_q4.onnx"), b"x").unwrap();
+        fs::write(whisper.join("tokenizer.json"), b"x").unwrap();
+        fs::write(whisper.join("generation_config.json"), b"{}").unwrap();
+        fs::write(whisper.join("config.json"), br#"{"model_type":"whisper"}"#).unwrap();
+        assert_eq!(
+            detect_model_kind(&whisper),
+            Some(DetectedModelKind::WhisperTurbo)
         );
 
         let _ = fs::remove_dir_all(&base);

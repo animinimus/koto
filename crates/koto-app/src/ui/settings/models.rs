@@ -248,7 +248,7 @@ fn render_custom_folder_card(s: &KotoState) -> El {
 
     let path_label = match &settings.custom_model_dir {
         Some(path) if !path.trim().is_empty() => path.clone(),
-        _ => "No custom folder set (browse or paste a Parakeet EOU, Nemotron, or Parakeet TDT folder path)".to_string(),
+        _ => "No custom folder set (browse or paste a Parakeet, Nemotron, Cohere, or Whisper ONNX folder path)".to_string(),
     };
 
     let mut body = col()

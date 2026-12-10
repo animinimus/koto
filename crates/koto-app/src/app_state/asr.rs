@@ -57,7 +57,7 @@ impl KotoState {
         let was_custom = self.asr_settings.active_model == ModelId::CustomLocal;
         self.set_custom_model_dir(None);
         if was_custom {
-            self.select_asr_model(ModelId::ParakeetRealtime120m);
+            self.select_asr_model(ModelId::default());
         }
     }
 
