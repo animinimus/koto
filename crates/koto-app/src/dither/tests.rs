@@ -145,140 +145,107 @@ fn emerge_and_reclaim_pulses_are_inverses_and_leave_no_gap() {
 }
 
 #[test]
-fn pointer_click_emits_single_ripple_and_drag_builds_continuous_wake() {
+fn pointer_click_radiates_symmetric_fluid_ripple_and_settles() {
     let mut field = AcousticFieldState::new();
     let config = DitherConfig::default();
     let silence = AudioTelemetry::default();
     field.set_canvas_size(960.0, 596.0);
 
-    // Single click spawns one ripple.
-    field.pointer_down_local(480.0, 290.0);
-    assert_eq!(field.ripples.len(), 1);
-    assert_eq!(field.wake.len(), 1);
-    assert_eq!(field.wake[0].strength, 0.0);
-
-    // Dragging across the plate grows a connected wake trail without spawning extra circular ripples.
-    for step_idx in 1..=10 {
-        field.step(1.0 / 60.0, silence, &config);
-        field.pointer_move_local(480.0 + step_idx as f32 * 24.0, 290.0);
-    }
-    assert_eq!(
-        field.ripples.len(),
-        1,
-        "dragging must not spawn additional circular ripples"
-    );
-    assert!(
-        field.wake.len() >= 3,
-        "expected connected wake trail nodes, got {}",
-        field.wake.len()
-    );
-    assert!(field.wake[0].connected);
-    assert!(field.wake.iter().all(|n| n.strength > 0.0));
+    // Single click disturbs the fluid grid itself rather than spawning an analytical ripple ring.
+    field.pointer_down_local(480.0, 286.0);
+    assert!(field.ripples.is_empty());
+    assert!(field.fluid.is_active());
+    assert!(field.fluid.max_energy_near(0.0, 0.0, 0.08) > 0.05);
 
     field.pointer_up_local();
-    assert!(field.is_animating());
-
-    // Starting a second stroke immediately marks a segment break so strokes never teleport-connect.
-    field.pointer_down_local(300.0, 260.0);
-    field.pointer_move_local(325.0, 260.0);
-    assert!(field.wake[0].connected);
+    for _ in 0..24 {
+        field.step(1.0 / 60.0, silence, &config);
+    }
+    // Wavefront should propagate symmetrically outward along +x and -x.
+    let east = field.fluid.max_energy_near(0.30, 0.0, 0.12);
+    let west = field.fluid.max_energy_near(-0.30, 0.0, 0.12);
+    assert!(east > 0.005, "expected outward +x ripple, got {east}");
     assert!(
-        !field.wake[1].connected,
-        "expected stroke break node between separate strokes"
+        (east - west).abs() < 0.003,
+        "expected isotropic circular propagation (east={east}, west={west})"
     );
 
-    for _ in 0..180 {
+    // Viscous damping + absorbing rim settle back to mirror calm.
+    for _ in 0..300 {
         field.step(1.0 / 60.0, silence, &config);
     }
     assert!(
-        field.wake.is_empty(),
-        "expected wake to dissipate naturally"
+        !field.fluid.is_active(),
+        "expected fluid wave grid to settle back to equilibrium"
     );
 }
 
 #[test]
-fn diagonal_drag_preserves_full_stroke_span() {
+fn zigzag_drag_leaves_independent_wakes_along_every_leg() {
     let mut field = AcousticFieldState::new();
     let config = DitherConfig::default();
     let silence = AudioTelemetry::default();
     field.set_canvas_size(960.0, 596.0);
 
-    field.pointer_down_local(220.0, 120.0);
-    for step_idx in 1..=20 {
-        field.step(1.0 / 60.0, silence, &config);
-        let t = step_idx as f32 / 20.0;
-        field.pointer_move_local(220.0 + t * 520.0, 120.0 + t * 340.0);
+    // Drag a sharp zigzag: start left -> bottom-right corner -> bottom-left corner -> top-right.
+    let waypoints = [
+        (360.0_f32, 220.0_f32),
+        (520.0, 320.0),
+        (380.0, 380.0),
+        (580.0, 240.0),
+    ];
+    field.pointer_down_local(waypoints[0].0, waypoints[0].1);
+    for pair in waypoints.windows(2) {
+        for s in 1..=5 {
+            let t = s as f32 / 5.0;
+            let x = pair[0].0 + (pair[1].0 - pair[0].0) * t;
+            let y = pair[0].1 + (pair[1].1 - pair[0].1) * t;
+            field.step(1.0 / 60.0, silence, &config);
+            field.pointer_move_local(x, y);
+        }
     }
-    let head = field.wake.front().copied().expect("head wake node");
-    let tail = field.wake.back().copied().expect("tail wake node");
-    let span = (head.x - tail.x).hypot(head.y - tail.y);
+    field.pointer_up_local();
+
     assert!(
-        span > 1.2,
-        "expected diagonal drag to keep full start-to-cursor span (> 1.2), got {span}"
+        field.ripples.is_empty(),
+        "dragging must propagate waves through the fluid grid without analytical shock rings"
     );
-    assert!(!tail.connected);
-    assert!(head.connected);
+    // Midpoint of leg 1 (~(440, 270)) and corner 1 (~(520, 320)) must retain real waves after turning.
+    let (leg1_x, leg1_y) = field.local_to_plate(440.0, 270.0).unwrap();
+    let (corner1_x, corner1_y) = field.local_to_plate(520.0, 320.0).unwrap();
+    let (leg3_x, leg3_y) = field.local_to_plate(580.0, 240.0).unwrap();
+    assert!(
+        field.fluid.max_energy_near(leg1_x, leg1_y, 0.12) > 0.01,
+        "expected leg 1 wake to remain intact after sharp zigzag turns"
+    );
+    assert!(
+        field.fluid.max_energy_near(corner1_x, corner1_y, 0.12) > 0.01,
+        "expected corner 1 vertex to retain its wake without pivoting away"
+    );
+    assert!(
+        field.fluid.max_energy_near(leg3_x, leg3_y, 0.12) > 0.01,
+        "expected final leg wake near cursor"
+    );
 }
 
 #[test]
-fn press_outside_plate_preserves_stroke_break_and_slow_hold_keeps_anchor() {
+fn pointer_exit_and_reentry_does_not_bridge_across_plate() {
     let mut field = AcousticFieldState::new();
     let config = DitherConfig::default();
     let silence = AudioTelemetry::default();
     field.set_canvas_size(960.0, 596.0);
 
-    // First gesture inside the plate.
-    field.pointer_down_local(480.0, 290.0);
-    field.pointer_move_local(650.0, 290.0);
+    // Drag off the left rim, jump across outside, then re-enter on the right side.
+    field.pointer_down_local(270.0, 286.0);
+    field.pointer_move_local(220.0, 286.0);
+    field.pointer_move_local(40.0, 286.0); // off-plate
+    field.pointer_move_local(720.0, 286.0); // opposite side inside plate
     field.pointer_up_local();
-    assert!(field.wake.front().is_some_and(|n| n.connected));
+    field.step(1.0 / 60.0, silence, &config);
 
-    // Second press starts outside the plate and drags onto the plate before old wake expires.
-    field.pointer_down_local(60.0, 290.0);
-    field.pointer_move_local(400.0, 290.0);
-    field.pointer_move_local(430.0, 290.0);
-    assert!(field.wake[0].connected);
+    // Plate center (0, 0) must remain calm since no path was dragged across it.
     assert!(
-        !field.wake[1].connected,
-        "expected disconnected anchor at first plate entry after outside press"
+        field.fluid.max_energy_near(0.0, 0.0, 0.14) < 1e-4,
+        "expected no wake bridge across center after off-plate jump"
     );
-    field.pointer_up_local();
-
-    for _ in 0..180 {
-        field.step(1.0 / 60.0, silence, &config);
-    }
-    assert!(field.wake.is_empty());
-
-    // Holding pointer still past WAKE_MAX_AGE_SECS (>2.75s) before moving should preserve the wake.
-    field.pointer_down_local(480.0, 290.0);
-    for _ in 0..180 {
-        field.step(1.0 / 60.0, silence, &config);
-    }
-    assert!(field.wake.is_empty());
-    field.pointer_move_local(520.0, 290.0);
-    field.pointer_up_local();
-    field.step(1.0 / 60.0, silence, &config);
-    assert_eq!(field.wake.len(), 2);
-    assert!(field.wake[0].connected);
-    assert!(!field.wake[1].connected);
-
-    for _ in 0..180 {
-        field.step(1.0 / 60.0, silence, &config);
-    }
-    assert!(field.wake.is_empty());
-
-    // Pressing, dragging, holding past WAKE_MAX_AGE_SECS so the old wake expires, then moving again
-    // should still anchor at the last held position and produce a 2-node wake segment.
-    field.pointer_down_local(480.0, 290.0);
-    field.pointer_move_local(520.0, 290.0);
-    for _ in 0..180 {
-        field.step(1.0 / 60.0, silence, &config);
-    }
-    assert!(field.wake.is_empty());
-    field.pointer_move_local(700.0, 290.0);
-    field.pointer_up_local();
-    field.step(1.0 / 60.0, silence, &config);
-    assert_eq!(field.wake.len(), 2);
-    assert!(field.wake[0].connected);
-    assert!(field.wake[1].strength > 0.0);
 }

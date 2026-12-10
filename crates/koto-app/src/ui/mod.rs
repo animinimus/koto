@@ -39,6 +39,7 @@ pub fn view(s: &KotoState, cx: &mut Cx<KotoState>) -> El {
     let dither_field = el()
         .key("dither-field")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .pixels(s.field.pixels())
         .shader(s.uniforms.element_shader());
 
     let interactive_stage = el()
