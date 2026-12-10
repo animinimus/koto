@@ -1,0 +1,46 @@
+{
+  "clips": [
+    {
+      "file": "en_jfk_clean.wav",
+      "language": "en",
+      "duration_s": 11.0,
+      "source": "ggml-org/whisper.cpp samples/jfk.wav (public domain speech)",
+      "reference": "And so my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+      "file": "en_jfk_noisy.wav",
+      "language": "en",
+      "duration_s": 11.0,
+      "source": "Synthetic 12 dB SNR low-pass noise mix over en_jfk_clean.wav (seed 42)",
+      "reference": "And so my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+      "file": "en_us-1852__row_000300.wav",
+      "language": "en",
+      "duration_s": 25.68,
+      "source": "CohereLabs/cohere-transcribe-2.0-nano tests/audio (Apache-2.0 / FLEURS)",
+      "reference": "appropriate use of blogs can empower students to become more analytical and critical; through actively responding to internet materials students can define their positions in the context of others' writings as well as outline their own perspectives on particular issues oravec 2002"
+    },
+    {
+      "file": "es_419-1664__row_000265.wav",
+      "language": "es",
+      "duration_s": 10.02,
+      "source": "CohereLabs/cohere-transcribe-2.0-nano tests/audio (Apache-2.0 / FLEURS)",
+      "reference": "agite ambos polvos secos juntos y después de hacerlo con las manos higienizadas y húmedas exprímalos para formar una bola"
+    },
+    {
+      "file": "ja_jp-1744__row_000641.wav",
+      "language": "ja",
+      "duration_s": 10.02,
+      "source": "CohereLabs/cohere-transcribe-2.0-nano tests/audio (Apache-2.0 / FLEURS)",
+      "reference": "ロスビー数が小さいほど磁気反転に関して星の活性が低下するわけです"
+    },
+    {
+      "file": "ar_eg-1672__row_000408.wav",
+      "language": "ar",
+      "duration_s": 10.02,
+      "source": "CohereLabs/cohere-transcribe-2.0-nano tests/audio (Apache-2.0 / FLEURS)",
+      "reference": "لا تجعل القماش يصبح ساخنًا أكثر من اللازم مما قد يؤدي إلى انكماشه أو احتراقه في أسوأ الحالات"
+    }
+  ]
+}
