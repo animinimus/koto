@@ -169,7 +169,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
             let w_d2 = dot(w_delta, w_delta);
             if (w_d2 < 0.25) {
                 let w_age = wake_raw.z;
-                let w_decay = exp(-w_age * 1.85) * (1.0 - smoothstep(1.0, 1.45, w_age));
+                let w_decay = exp(-w_age * 1.12) * (1.0 - smoothstep(1.95, 2.75, w_age));
                 let w_push = exp(-w_d2 / (0.012 + w_age * 0.036)) * wake_raw.w * w_decay * 0.28;
                 p.x -= w_delta.x * w_push * plate_rx;
                 p.y -= w_delta.y * w_push * plate_ry;
@@ -270,23 +270,23 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         if (wake_sample.w > 0.001) {
             let w_delta = wake_sample.xy;
             let w_d2 = dot(w_delta, w_delta);
-            if (w_d2 < 0.30) {
-                let w_d = sqrt(w_d2);
-                let w_age = wake_sample.z;
-                let w_decay = exp(-w_age * 1.85) * (1.0 - smoothstep(1.0, 1.45, w_age));
+            let w_d = sqrt(w_d2);
+            let w_age = wake_sample.z;
+            let wake_front = 0.022 + w_age * 0.52;
+            let dist_arm = w_d - wake_front;
+            if (abs(dist_arm) <= 0.42 || w_d2 < 0.20) {
+                let w_decay = exp(-w_age * 1.12) * (1.0 - smoothstep(1.95, 2.75, w_age));
                 let amp = wake_sample.w * w_decay;
                 if (amp > 0.01) {
-                    let wake_front = 0.022 + w_age * 0.24;
-                    let dist_arm = w_d - wake_front;
-                    let arm_gauss = exp(-dist_arm * dist_arm / 0.009);
-                    let arm_phase = dist_arm * 26.0;
+                    let arm_gauss = exp(-dist_arm * dist_arm / 0.015);
+                    let arm_phase = dist_arm * 22.0;
                     let dh_arm = -arm_gauss
-                        * (26.0 * sin(arm_phase) + (dist_arm / 0.0045) * cos(arm_phase))
-                        * 0.16
+                        * (22.0 * sin(arm_phase) + (dist_arm / 0.0075) * cos(arm_phase))
+                        * 0.20
                         * amp;
 
-                    let channel = exp(-w_d2 / (0.008 + w_age * 0.035));
-                    let dh_chan = channel * sin(w_d * 22.0 - w_age * 8.0) * 0.20 * amp;
+                    let channel = exp(-w_d2 / (0.009 + w_age * 0.042));
+                    let dh_chan = channel * sin(w_d * 20.0 - w_age * 8.5) * 0.18 * amp;
 
                     if (w_d > 0.0001) {
                         let inv_wd = 1.0 / w_d;
@@ -294,7 +294,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
                         dhx += dh_total * w_delta.x * inv_wd;
                         dhy += dh_total * w_delta.y * inv_wd;
                     }
-                    let wake_glow = (arm_gauss * 0.55 + channel * 0.30) * amp * 0.50;
+                    let wake_glow = (arm_gauss * 0.58 + channel * 0.28) * amp * 0.50;
                     pointer_glow = max(pointer_glow, wake_glow);
                     wake_amp = amp;
                 }

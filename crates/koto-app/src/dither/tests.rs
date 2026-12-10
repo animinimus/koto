@@ -187,13 +187,37 @@ fn pointer_click_emits_single_ripple_and_drag_builds_continuous_wake() {
         "expected stroke break node between separate strokes"
     );
 
-    for _ in 0..120 {
+    for _ in 0..180 {
         field.step(1.0 / 60.0, silence, &config);
     }
     assert!(
         field.wake.is_empty(),
         "expected wake to dissipate naturally"
     );
+}
+
+#[test]
+fn diagonal_drag_preserves_full_stroke_span() {
+    let mut field = AcousticFieldState::new();
+    let config = DitherConfig::default();
+    let silence = AudioTelemetry::default();
+    field.set_canvas_size(960.0, 596.0);
+
+    field.pointer_down_local(220.0, 120.0);
+    for step_idx in 1..=20 {
+        field.step(1.0 / 60.0, silence, &config);
+        let t = step_idx as f32 / 20.0;
+        field.pointer_move_local(220.0 + t * 520.0, 120.0 + t * 340.0);
+    }
+    let head = field.wake.front().copied().expect("head wake node");
+    let tail = field.wake.back().copied().expect("tail wake node");
+    let span = (head.x - tail.x).hypot(head.y - tail.y);
+    assert!(
+        span > 1.2,
+        "expected diagonal drag to keep full start-to-cursor span (> 1.2), got {span}"
+    );
+    assert!(!tail.connected);
+    assert!(head.connected);
 }
 
 #[test]
@@ -220,14 +244,14 @@ fn press_outside_plate_preserves_stroke_break_and_slow_hold_keeps_anchor() {
     );
     field.pointer_up_local();
 
-    for _ in 0..120 {
+    for _ in 0..180 {
         field.step(1.0 / 60.0, silence, &config);
     }
     assert!(field.wake.is_empty());
 
-    // Holding pointer still past WAKE_MAX_AGE_SECS (>1.45s) before moving should preserve the wake.
+    // Holding pointer still past WAKE_MAX_AGE_SECS (>2.75s) before moving should preserve the wake.
     field.pointer_down_local(480.0, 290.0);
-    for _ in 0..120 {
+    for _ in 0..180 {
         field.step(1.0 / 60.0, silence, &config);
     }
     assert!(field.wake.is_empty());
@@ -238,7 +262,7 @@ fn press_outside_plate_preserves_stroke_break_and_slow_hold_keeps_anchor() {
     assert!(field.wake[0].connected);
     assert!(!field.wake[1].connected);
 
-    for _ in 0..120 {
+    for _ in 0..180 {
         field.step(1.0 / 60.0, silence, &config);
     }
     assert!(field.wake.is_empty());
@@ -247,7 +271,7 @@ fn press_outside_plate_preserves_stroke_break_and_slow_hold_keeps_anchor() {
     // should still anchor at the last held position and produce a 2-node wake segment.
     field.pointer_down_local(480.0, 290.0);
     field.pointer_move_local(520.0, 290.0);
-    for _ in 0..120 {
+    for _ in 0..180 {
         field.step(1.0 / 60.0, silence, &config);
     }
     assert!(field.wake.is_empty());

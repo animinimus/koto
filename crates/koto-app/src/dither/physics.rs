@@ -6,7 +6,7 @@ use super::{
     MAX_WAKE_NODES, Ripple, SHADER_UNIFORM_SLOTS, WakeNode, smoothstep,
 };
 
-const WAKE_MAX_AGE_SECS: f32 = 1.45;
+const WAKE_MAX_AGE_SECS: f32 = 2.75;
 const WAKE_SEGMENT_STEP: f32 = 0.13;
 
 impl AcousticFieldState {
@@ -217,9 +217,45 @@ impl AcousticFieldState {
 
     fn push_wake_node(&mut self, node: WakeNode) {
         if self.wake.len() >= MAX_WAKE_NODES {
-            self.wake.pop_back();
+            self.evict_wake_node_for_capacity();
         }
         self.wake.push_front(node);
+    }
+
+    fn evict_wake_node_for_capacity(&mut self) {
+        // Retire an older disconnected stroke first so an active drag keeps its full span.
+        let has_older_stroke = self
+            .wake
+            .iter()
+            .take(self.wake.len().saturating_sub(1))
+            .any(|n| !n.connected);
+        if has_older_stroke || self.wake.len() < 3 {
+            self.wake.pop_back();
+            return;
+        }
+
+        // Collapse the least-curved interior connected node so long diagonal drags stay intact
+        // from start to cursor within the fixed shader uniform budget.
+        let mut best_idx = self.wake.len() - 1;
+        let mut best_err = f32::INFINITY;
+        for i in 1..(self.wake.len() - 1) {
+            if !self.wake[i - 1].connected || !self.wake[i].connected {
+                continue;
+            }
+            let prev = self.wake[i - 1];
+            let cur = self.wake[i];
+            let next = self.wake[i + 1];
+            let chord_x = next.x - prev.x;
+            let chord_y = next.y - prev.y;
+            let chord_len = chord_x.hypot(chord_y).max(1e-4);
+            let area2 = ((cur.x - prev.x) * chord_y - (cur.y - prev.y) * chord_x).abs();
+            let perp_err = area2 / chord_len;
+            if perp_err < best_err {
+                best_err = perp_err;
+                best_idx = i;
+            }
+        }
+        self.wake.remove(best_idx);
     }
 
     /// Advances the ripple/Chladni simulation using live microphone telemetry.
