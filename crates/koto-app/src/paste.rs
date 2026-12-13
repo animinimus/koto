@@ -21,6 +21,118 @@ pub fn match_protected_process(exe: &str, protected_list: &[String]) -> Option<S
         .then_some(running_base)
 }
 
+/// Kernel / pseudo-process names on Windows that do not represent user-launchable executables.
+#[cfg(any(target_os = "windows", test))]
+const IGNORED_SYSTEM_PROCESSES: &[&str] = &[
+    "[system process]",
+    "system",
+    "registry",
+    "memory compression",
+    "secure system",
+    "idle",
+];
+
+fn current_executable_basename() -> Option<String> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+}
+
+/// Normalizes, filters, deduplicates, and sorts running process names for UI selection.
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
+fn dedupe_and_sort_running_processes<I, S>(names: I, own_exe: Option<&str>) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out: Vec<String> = Vec::new();
+    for raw in names {
+        let Some(base) = normalize_process_name(raw.as_ref()) else {
+            continue;
+        };
+        let lower = base.to_ascii_lowercase();
+        #[cfg(any(target_os = "windows", test))]
+        if IGNORED_SYSTEM_PROCESSES.contains(&lower.as_str()) {
+            continue;
+        }
+        if own_exe.is_some_and(|own| base.eq_ignore_ascii_case(own)) {
+            continue;
+        }
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&base))
+        {
+            out.push(base);
+        }
+    }
+    out.sort_by_key(|name| name.to_ascii_lowercase());
+    out
+}
+
+/// Returns a sorted, deduplicated list of currently running process executable names.
+pub fn list_running_processes() -> Vec<String> {
+    let own_exe = current_executable_basename();
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::mem::{size_of, zeroed};
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+
+        // SAFETY: Snapshot handle is checked against INVALID_HANDLE_VALUE and always closed.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+                return Vec::new();
+            }
+            let mut entry: PROCESSENTRY32W = zeroed();
+            entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+            if Process32FirstW(snap, &mut entry) == 0 {
+                CloseHandle(snap);
+                return Vec::new();
+            }
+            let mut raw_names = Vec::new();
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                raw_names.push(String::from_utf16_lossy(&entry.szExeFile[..end]));
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+            CloseHandle(snap);
+            dedupe_and_sort_running_processes(raw_names, own_exe.as_deref())
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(output) = std::process::Command::new("ps")
+            .args(["-axo", "comm="])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        dedupe_and_sort_running_processes(stdout.lines(), own_exe.as_deref())
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = own_exe;
+        Vec::new()
+    }
+}
+
 /// Returns the name of an active process from `protected_list`, if any is currently running.
 pub fn find_active_protected_process(protected_list: &[String]) -> Option<String> {
     if protected_list.is_empty() {
@@ -227,7 +339,9 @@ pub fn trigger_paste_shortcut() {
 
 #[cfg(test)]
 mod tests {
-    use super::{finish_copied_delivery, match_protected_process};
+    use super::{
+        dedupe_and_sort_running_processes, finish_copied_delivery, match_protected_process,
+    };
     use crate::settings_store::default_protected_processes;
 
     #[test]
@@ -272,5 +386,23 @@ mod tests {
 
         finish_copied_delivery(Ok::<(), &str>(()), false, false, None, &mut notice);
         assert_eq!(notice.as_deref(), Some("Copied dictation to clipboard"));
+    }
+
+    #[test]
+    fn running_process_list_dedupes_filters_and_sorts() {
+        let items = vec![
+            "System",
+            "[System Process]",
+            "chrome.exe",
+            "CHROME.EXE",
+            r"C:\Games\PathOfExileSteam.exe",
+            "koto-app.exe",
+            "Discord.exe",
+        ];
+        let out = dedupe_and_sort_running_processes(items, Some("koto-app.exe"));
+        assert_eq!(
+            out,
+            vec!["chrome.exe", "Discord.exe", "PathOfExileSteam.exe"]
+        );
     }
 }

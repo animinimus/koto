@@ -65,6 +65,10 @@ fn on_key(s: &mut KotoState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.mic_dropdown_open = false;
             true
         }
+        Key::Escape if s.safe_running_picker_open => {
+            s.safe_running_picker_open = false;
+            true
+        }
         Key::Escape if s.active_panel != ActivePanel::None => {
             s.close_panel();
             true

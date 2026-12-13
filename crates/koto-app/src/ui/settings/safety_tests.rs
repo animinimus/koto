@@ -139,3 +139,94 @@ fn process_list_supports_add_with_spaces_duplicate_guard_remove_and_reset() {
     );
     assert!(rt.find("safe-process-reset").is_none());
 }
+
+#[test]
+fn add_row_controls_match_input_height_and_running_picker_toggles_processes() {
+    let mut state = KotoState::new();
+    state.active_panel = ActivePanel::Settings;
+    state.settings_tab = SettingsTab::Safety;
+    state.running_processes = vec![
+        "chrome.exe".to_string(),
+        "Discord.exe".to_string(),
+        "PathOfExileSteam.exe".to_string(),
+    ];
+    let mut rt = Runtime::new(state, view, (960.0, 640.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let height_of = |rt: &Runtime<KotoState>, key: &str| -> f32 {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing element {key}"))
+            .rect[3]
+    };
+
+    let input_h = height_of(&rt, "safe-process-input");
+    let picker_h = height_of(&rt, "safe-running-picker-trigger");
+    let add_h = height_of(&rt, "safe-process-add");
+    assert!(
+        (input_h - add_h).abs() < 0.5 && (input_h - picker_h).abs() < 0.5,
+        "expected equal control heights: input={input_h}, picker={picker_h}, add={add_h}"
+    );
+
+    // Open Running picker and click an item to add it.
+    click_key(&mut rt, "safe-running-picker-trigger");
+    assert!(rt.state.safe_running_picker_open);
+    assert!(rt.find("safe-running-picker-list").is_some());
+
+    // Filter live by typing into the input.
+    click_key(&mut rt, "safe-process-input");
+    for ch in "zzz".chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(ch.to_string()),
+            mods: Mods::default(),
+        });
+    }
+    rt.frame(2.0 / 60.0);
+    assert!(rt.find("safe-running-option-0").is_none());
+    assert!(rt.find("safe-running-empty").is_some());
+
+    for _ in 0..3 {
+        rt.key(KeyEvent {
+            key: Key::Backspace,
+            mods: Mods::default(),
+        });
+    }
+    for ch in "exile".chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(ch.to_string()),
+            mods: Mods::default(),
+        });
+    }
+    rt.frame(3.0 / 60.0);
+    assert!(rt.find("safe-running-option-0").is_some());
+    assert!(rt.find("safe-running-option-1").is_none());
+
+    click_key(&mut rt, "safe-running-option-0");
+    assert!(
+        rt.state
+            .app_settings
+            .protected_processes
+            .iter()
+            .any(|p| p == "PathOfExileSteam.exe")
+    );
+
+    // Clicking an already-added item toggles it back off.
+    click_key(&mut rt, "safe-running-option-0");
+    assert!(
+        !rt.state
+            .app_settings
+            .protected_processes
+            .iter()
+            .any(|p| p == "PathOfExileSteam.exe")
+    );
+
+    // Escape closes the picker dropdown cleanly.
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(4.0 / 60.0);
+    assert!(!rt.state.safe_running_picker_open);
+    assert!(rt.find("safe-running-picker-list").is_none());
+}

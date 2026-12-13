@@ -4,6 +4,7 @@ mod model_cards;
 mod models;
 mod overlay;
 mod safety;
+mod safety_picker;
 #[cfg(test)]
 mod safety_tests;
 mod widgets;
@@ -143,7 +144,7 @@ pub fn render(s: &KotoState, win_size: (f32, f32)) -> El {
 
     let modal_overlay = s
         .safe_mode_override_confirm_open
-        .then(|| safety::render_override_confirm_modal(s));
+        .then(|| safety_picker::render_override_confirm_modal(s));
 
     floating_card_overlay_with_modal(
         s,

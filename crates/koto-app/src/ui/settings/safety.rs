@@ -1,9 +1,12 @@
-use rune::{Color, El, TextStyle, col, el, icon, row, text, text_input};
+use rune::{El, TextStyle, col, el, icon, row, text, text_input};
 
 use crate::app_state::KotoState;
 use crate::assets::CANCEL_01;
 use crate::settings_store::process_names_match;
 use crate::theme::ThemeTokens;
+use crate::ui::settings::safety_picker::{
+    render_running_picker_button, render_running_picker_dropdown,
+};
 use crate::ui::settings::widgets::{pill_button, status_pill, surface_card};
 
 fn toggle_chip(
@@ -54,6 +57,26 @@ fn toggle_chip(
             text(label)
                 .font(TextStyle::new(12.0, if active { 500.0 } else { 450.0 }))
                 .color(text_color),
+        )
+}
+
+fn add_process_button(theme: &ThemeTokens) -> El {
+    el().key("safe-process-add")
+        .role("button")
+        .label("Add")
+        .focusable(true)
+        .px(12.0)
+        .radius(8.0)
+        .fill(theme.bg_surface)
+        .border(1.0, theme.border_subtle)
+        .hover(theme.bg_surface_hover)
+        .press(theme.bg_surface)
+        .center()
+        .on_press(|s: &mut KotoState| s.add_protected_process())
+        .child(
+            text("Add")
+                .font(TextStyle::new(12.0, 500.0))
+                .color(theme.text_primary),
         )
 }
 
@@ -241,7 +264,7 @@ pub fn render(s: &KotoState) -> El {
     let add_row = row()
         .key("safe-process-add-row")
         .w_full()
-        .center_y()
+        .items_stretch()
         .gap(8.0)
         .child(
             text_input(&s.safe_process_input, TextStyle::new(12.5, 450.0))
@@ -256,19 +279,17 @@ pub fn render(s: &KotoState) -> El {
                 .fill(t.bg_surface)
                 .border(1.0, t.border_subtle)
                 .color(t.text_primary)
-                .placeholder("Add process (e.g. PathOfExileSteam.exe)", t.text_dim)
+                .placeholder(
+                    "Type or pick process (e.g. PathOfExileSteam.exe)",
+                    t.text_dim,
+                )
                 .caret(t.accent_primary, t.accent_soft)
                 .on_edit(|s: &mut KotoState| &mut s.safe_process_input)
                 .on_input_change(|s: &mut KotoState, _| s.safe_process_error = None)
                 .on_submit(|s: &mut KotoState, _| s.add_protected_process()),
         )
-        .child(pill_button(
-            "safe-process-add",
-            "Add",
-            false,
-            t,
-            |s: &mut KotoState| s.add_protected_process(),
-        ));
+        .child(render_running_picker_button(s))
+        .child(add_process_button(t));
 
     let mut process_section = col()
         .key("safe-process-section")
@@ -276,6 +297,10 @@ pub fn render(s: &KotoState) -> El {
         .gap(10.0)
         .child(proc_header)
         .child(add_row);
+
+    if s.safe_running_picker_open {
+        process_section = process_section.child(render_running_picker_dropdown(s));
+    }
 
     if let Some(err) = &s.safe_process_error {
         process_section = process_section.child(
@@ -312,91 +337,4 @@ pub fn render(s: &KotoState) -> El {
     root.child(header)
         .child(auto_paste_card)
         .child(process_section)
-}
-
-/// Renders the confirmation dialog overlaid on top of the blurred Settings panel.
-pub fn render_override_confirm_modal(s: &KotoState) -> El {
-    let t = &s.theme;
-    let proc_name = s
-        .detected_protected_process
-        .as_deref()
-        .unwrap_or("A protected process");
-
-    let confirm_btn = el()
-        .key("safe-override-confirm")
-        .role("button")
-        .label("Yes, Turn On")
-        .focusable(true)
-        .px(12.0)
-        .py(6.0)
-        .radius(8.0)
-        .fill(t.accent_amber_soft)
-        .border(1.0, t.accent_amber)
-        .hover(t.bg_surface_hover)
-        .press(t.bg_surface)
-        .on_press(KotoState::confirm_safe_mode_override)
-        .child(
-            text("Yes, Turn On")
-                .font(TextStyle::new(12.5, 500.0))
-                .color(t.accent_amber),
-        );
-
-    let cancel_btn = pill_button(
-        "safe-override-cancel",
-        "Cancel",
-        false,
-        t,
-        KotoState::cancel_safe_mode_override_confirm,
-    );
-
-    let dialog = col()
-        .key("safe-override-modal")
-        .role("alertdialog")
-        .label("Turn on Auto-Paste?")
-        .modal(true, KotoState::cancel_safe_mode_override_confirm)
-        .w(376.0)
-        .max_w(376.0)
-        .padding(20.0)
-        .gap(12.0)
-        .radius(14.0)
-        .backdrop_blur(18.0)
-        .fill(t.bg_glass_elevated)
-        .border(1.0, t.accent_amber.alpha(0.65))
-        .shadow(8.0, 28.0, Color::BLACK.alpha(0.45))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(el().size(8.0, 8.0).radius(4.0).fill(t.accent_amber))
-                .child(
-                    text("Turn on Auto-Paste?")
-                        .font(TextStyle::new(15.0, 600.0))
-                        .color(t.text_primary),
-                ),
-        )
-        .child(
-            text(format!(
-                "{proc_name} is running right now. Turning Auto-Paste on while this process is active may trigger warnings or get your account banned.\n\nAre you sure you accept the risks? This override only lasts for the current session."
-            ))
-            .w_full()
-            .wrap()
-            .font(TextStyle::new(12.5, 400.0))
-            .color(t.text_muted),
-        )
-        .child(
-            row()
-                .w_full()
-                .justify_end()
-                .gap(8.0)
-                .child(cancel_btn)
-                .child(confirm_btn),
-        );
-
-    el().key("safe-override-modal-scrim")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .radius(16.0)
-        .fill(Color::BLACK.alpha(if t.dark { 0.36 } else { 0.22 }))
-        .center()
-        .child(dialog)
 }

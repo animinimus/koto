@@ -1,5 +1,5 @@
 use crate::app_state::{ActivePanel, KotoState, SettingsTab};
-use crate::paste::find_active_protected_process;
+use crate::paste::{find_active_protected_process, list_running_processes};
 use crate::settings_store::{
     default_protected_processes, normalize_process_name, process_names_match,
 };
@@ -11,6 +11,19 @@ impl KotoState {
     pub fn refresh_detected_protected_process(&mut self) {
         self.detected_protected_process =
             find_active_protected_process(&self.app_settings.protected_processes);
+    }
+
+    /// Refreshes the full list of currently running process executables for the picker dropdown.
+    pub fn refresh_running_processes(&mut self) {
+        self.running_processes = list_running_processes();
+    }
+
+    /// Toggles the Running Processes dropdown picker and refreshes live process names when opened.
+    pub fn toggle_running_process_picker(&mut self) {
+        self.safe_running_picker_open = !self.safe_running_picker_open;
+        if self.safe_running_picker_open && self.live_process_scan {
+            self.refresh_running_processes();
+        }
     }
 
     /// Periodically refreshes running process detection while the Safety tab is visible.
@@ -30,6 +43,9 @@ impl KotoState {
         if due {
             self.last_process_scan_t = Some(t);
             self.refresh_detected_protected_process();
+            if self.safe_running_picker_open {
+                self.refresh_running_processes();
+            }
         }
     }
 
@@ -58,6 +74,7 @@ impl KotoState {
             self.refresh_detected_protected_process();
         }
         if self.detected_protected_process.is_some() && !self.safe_mode_session_override {
+            self.safe_running_picker_open = false;
             self.safe_mode_override_confirm_open = true;
             return;
         }
@@ -90,10 +107,33 @@ impl KotoState {
     /// Adds the normalized process name from `safe_process_input` into `protected_processes`.
     pub fn add_protected_process(&mut self) {
         let raw = self.safe_process_input.text.clone();
-        let Some(name) = normalize_process_name(&raw) else {
+        if self.add_protected_process_name(&raw) {
+            self.safe_process_input.clear();
+        }
+    }
+
+    /// Toggles a process picked from the Running Processes dropdown (adds if absent, removes if present).
+    pub fn pick_running_process(&mut self, proc_name: String) {
+        if let Some(existing_idx) =
+            self.app_settings
+                .protected_processes
+                .iter()
+                .position(|existing| {
+                    process_names_match(&proc_name, existing)
+                        || process_names_match(existing, &proc_name)
+                })
+        {
+            self.remove_protected_process(existing_idx);
+        } else {
+            self.add_protected_process_name(&proc_name);
+        }
+    }
+
+    fn add_protected_process_name(&mut self, raw: &str) -> bool {
+        let Some(name) = normalize_process_name(raw) else {
             self.safe_process_error =
                 Some("Enter a process name like PathOfExileSteam.exe".to_string());
-            return;
+            return false;
         };
         if self
             .app_settings
@@ -104,15 +144,15 @@ impl KotoState {
             })
         {
             self.safe_process_error = Some(format!("{name} is already in the list."));
-            return;
+            return false;
         }
         self.app_settings.protected_processes.push(name);
-        self.safe_process_input.clear();
         self.safe_process_error = None;
         self.save_app_settings();
         if self.live_process_scan {
             self.refresh_detected_protected_process();
         }
+        true
     }
 
     /// Removes the process entry at `index` from the persisted Safe Mode list.

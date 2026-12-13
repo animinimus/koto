@@ -63,6 +63,8 @@ pub struct KotoState {
     pub safe_mode_override_confirm_open: bool,
     pub safe_process_input: TextEdit,
     pub safe_process_error: Option<String>,
+    pub safe_running_picker_open: bool,
+    pub running_processes: Vec<String>,
     pub last_process_scan_t: Option<f64>,
     pub live_process_scan: bool,
 }
@@ -104,6 +106,8 @@ impl KotoState {
             safe_mode_override_confirm_open: false,
             safe_process_input: TextEdit::default(),
             safe_process_error: None,
+            safe_running_picker_open: false,
+            running_processes: Vec::new(),
             last_process_scan_t: None,
             live_process_scan: false,
         }
@@ -338,6 +342,7 @@ impl KotoState {
         self.settings_tab = tab;
         self.mic_dropdown_open = false;
         self.safe_mode_override_confirm_open = false;
+        self.safe_running_picker_open = false;
         self.safe_process_error = None;
         if tab == SettingsTab::Safety && self.live_process_scan {
             self.refresh_detected_protected_process();
@@ -349,6 +354,7 @@ impl KotoState {
             self.active_panel = ActivePanel::None;
             self.mic_dropdown_open = false;
             self.safe_mode_override_confirm_open = false;
+            self.safe_running_picker_open = false;
             self.safe_process_error = None;
             self.field.trigger_reclaim_pulse();
             self.sync_uniforms();
