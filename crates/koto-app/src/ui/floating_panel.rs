@@ -12,7 +12,21 @@ pub fn floating_card_overlay(
     size: (f32, f32),
     body: El,
 ) -> El {
+    floating_card_overlay_with_modal(s, card_key, title, close_key, size, body, None)
+}
+
+/// Floating frosted-glass card + scrim with an optional inner modal overlay that blurs card contents.
+pub fn floating_card_overlay_with_modal(
+    s: &KotoState,
+    card_key: &'static str,
+    title: &'static str,
+    close_key: &'static str,
+    size: (f32, f32),
+    body: El,
+    modal_overlay: Option<El>,
+) -> El {
     let t = &s.theme;
+    let has_modal = modal_overlay.is_some();
 
     let top_highlight = el()
         .key(format!("{card_key}-highlight"))
@@ -45,7 +59,20 @@ pub fn floating_card_overlay(
         )
         .child(close_btn);
 
-    let card = col()
+    let mut content_layer = col()
+        .key(format!("{card_key}-inner"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(14.0)
+        .child(header)
+        .child(body.grow(1.0).min_h(0.0));
+
+    if has_modal {
+        content_layer = content_layer.blur(6.0);
+    }
+
+    let mut card = col()
         .key(card_key)
         .role("dialog")
         .label(title)
@@ -53,6 +80,7 @@ pub fn floating_card_overlay(
         .on_key_preview(move |s: &mut KotoState, ev, tx| {
             if ev.mods == Mods::default()
                 && matches!(&ev.key, Key::Text(t) if t == " ")
+                && !s.safe_mode_override_confirm_open
                 && tx.focused().is_none_or(|k| k == card_key)
             {
                 s.handle_space_key_down();
@@ -64,15 +92,17 @@ pub fn floating_card_overlay(
         .transition(Transition::none())
         .size(size.0, size.1)
         .padding(22.0)
-        .gap(14.0)
         .radius(16.0)
         .backdrop_blur(24.0)
         .fill(t.bg_glass_elevated)
         .border(1.0, t.border_strong)
         .shadow(12.0, 36.0, Color::BLACK.alpha(0.46))
         .child(top_highlight)
-        .child(header)
-        .child(body.grow(1.0).min_h(0.0));
+        .child(content_layer);
+
+    if let Some(overlay) = modal_overlay {
+        card = card.child(overlay);
+    }
 
     el().key("panel-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

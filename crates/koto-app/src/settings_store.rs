@@ -7,6 +7,92 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_HOTKEY: &str = "ctrl+alt+space";
 
+/// Mainstream anti-cheat and protected game processes enabled by default for Safe Mode.
+pub const DEFAULT_PROTECTED_PROCESSES: &[&str] = &[
+    "vgc.exe",
+    "vgk.exe",
+    "valorant-win64-shipping.exe",
+    "League of Legends.exe",
+    "EasyAntiCheat.exe",
+    "EasyAntiCheat_EOS.exe",
+    "start_protected_game.exe",
+    "BEService.exe",
+    "BEService_x64.exe",
+    "BEDaisy.exe",
+    "cod.exe",
+    "EAAntiCheat.GameService.exe",
+    "EAAntiCheat.GameServiceLauncher.exe",
+    "FACEITClient.exe",
+    "FACEITService.exe",
+    "SGuard64.exe",
+    "GameGuard.des",
+    "GameMon.des",
+    "GameMon64.des",
+    "PnkBstrA.exe",
+    "PnkBstrB.exe",
+];
+
+fn default_auto_paste() -> bool {
+    true
+}
+
+pub fn default_protected_processes() -> Vec<String> {
+    DEFAULT_PROTECTED_PROCESSES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+/// Normalizes a user-entered process name or path down to its trimmed executable basename.
+pub fn normalize_process_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    let base = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed).trim();
+    if base.is_empty() {
+        None
+    } else {
+        Some(base.to_string())
+    }
+}
+
+/// Returns `true` when a running executable name/path matches a configured process entry.
+pub fn process_names_match(running: &str, configured: &str) -> bool {
+    process_names_match_inner(running, configured, cfg!(target_os = "windows"))
+}
+
+fn process_names_match_inner(running: &str, configured: &str, append_exe_fallback: bool) -> bool {
+    let Some(running_base) = normalize_process_name(running) else {
+        return false;
+    };
+    let Some(cfg_base) = normalize_process_name(configured) else {
+        return false;
+    };
+    if running_base.eq_ignore_ascii_case(&cfg_base) {
+        return true;
+    }
+    if append_exe_fallback && !cfg_base.contains('.') {
+        let with_exe = format!("{cfg_base}.exe");
+        return running_base.eq_ignore_ascii_case(&with_exe);
+    }
+    false
+}
+
+/// Deduplicates and normalizes process entries in place while preserving user order.
+pub fn sanitize_process_list(list: &mut Vec<String>) {
+    let mut cleaned: Vec<String> = Vec::with_capacity(list.len());
+    for raw in list.drain(..) {
+        let Some(name) = normalize_process_name(&raw) else {
+            continue;
+        };
+        if !cleaned
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&name))
+        {
+            cleaned.push(name);
+        }
+    }
+    *list = cleaned;
+}
+
 /// Dictation trigger behavior for the global shortcut and Space key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -16,7 +102,7 @@ pub enum DictationMode {
     PushToTalk,
 }
 
-/// Persisted UI, audio-chime, and general preferences for Koto.
+/// Persisted UI, audio-chime, Safe Mode, and general preferences for Koto.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -25,6 +111,10 @@ pub struct AppSettings {
     pub stop_chime: bool,
     pub dictation_mode: DictationMode,
     pub hotkey: String,
+    #[serde(default = "default_auto_paste")]
+    pub auto_paste: bool,
+    #[serde(default = "default_protected_processes")]
+    pub protected_processes: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -35,6 +125,8 @@ impl Default for AppSettings {
             stop_chime: true,
             dictation_mode: DictationMode::Toggle,
             hotkey: DEFAULT_HOTKEY.to_string(),
+            auto_paste: default_auto_paste(),
+            protected_processes: default_protected_processes(),
         }
     }
 }
@@ -77,6 +169,7 @@ impl AppSettings {
         };
         let mut loaded: Self = serde_json::from_str(&raw).unwrap_or_default();
         loaded.hotkey = loaded.validated_hotkey();
+        sanitize_process_list(&mut loaded.protected_processes);
         loaded
     }
 
@@ -148,12 +241,54 @@ mod tests {
             stop_chime: true,
             dictation_mode: DictationMode::PushToTalk,
             hotkey: "ctrl+alt+space".to_string(),
+            auto_paste: false,
+            protected_processes: vec!["PathOfExileSteam.exe".to_string()],
         };
         let raw = serde_json::to_string(&cfg).unwrap();
         let parsed: AppSettings = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed, cfg);
         assert_eq!(parsed.hotkey_display(), "Ctrl + Alt + Space");
         assert_eq!(parsed.hotkey_hint(), "Hold Ctrl + Alt + Space to talk");
+    }
+
+    #[test]
+    fn legacy_settings_json_keeps_default_safe_mode_and_empty_list_stays_empty() {
+        let legacy = r#"{"dark_mode":true,"start_chime":true,"stop_chime":true,"dictation_mode":"toggle","hotkey":"ctrl+alt+space"}"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.auto_paste);
+        assert_eq!(parsed.protected_processes, default_protected_processes());
+
+        let cleared = r#"{"protected_processes":[]}"#;
+        let parsed_cleared: AppSettings = serde_json::from_str(cleared).unwrap();
+        assert!(parsed_cleared.protected_processes.is_empty());
+    }
+
+    #[test]
+    fn process_name_normalization_and_matching() {
+        assert_eq!(
+            normalize_process_name(
+                r#"  "C:\Program Files\Grinding Gear Games\PathOfExileSteam.exe"  "#
+            ),
+            Some("PathOfExileSteam.exe".to_string())
+        );
+        assert_eq!(normalize_process_name("   "), None);
+
+        assert!(process_names_match_inner(
+            r"C:\Program Files\Riot Vanguard\vgc.exe",
+            "VGC.EXE",
+            true
+        ));
+        assert!(process_names_match_inner("chrome.exe", "chrome", true));
+        assert!(!process_names_match_inner("notepad.exe", "chrome", true));
+
+        let mut raw = vec![
+            " vgc.exe ".into(),
+            "VGC.EXE".into(),
+            "".into(),
+            r"C:\Games\PathOfExileSteam.exe".into(),
+        ];
+        sanitize_process_list(&mut raw);
+        assert_eq!(raw, vec!["vgc.exe", "PathOfExileSteam.exe"]);
     }
 
     #[test]

@@ -1,8 +1,9 @@
 mod asr;
+mod safety;
 
 use koto_asr::{AsrController, AsrSettings, DownloadStatus, ModelId, TranscriptSnapshot};
 use koto_audio::{AudioEngine, AudioSnapshot, InputDeviceInfo, MicStatus};
-use rune::{OverlayHandle, Tx};
+use rune::{OverlayHandle, TextEdit, Tx};
 
 use crate::chimes::ChimeBank;
 use crate::dictation::{DictationSession, FinalizeReady};
@@ -57,6 +58,15 @@ pub struct KotoState {
     pub space_ptt_held: bool,
     pub window_focused: bool,
     pub dictation: DictationSession,
+    pub detected_protected_process: Option<String>,
+    pub safe_mode_session_override: bool,
+    pub safe_mode_override_confirm_open: bool,
+    pub safe_process_input: TextEdit,
+    pub safe_process_error: Option<String>,
+    pub safe_running_picker_open: bool,
+    pub running_processes: Vec<String>,
+    pub last_process_scan_t: Option<f64>,
+    pub live_process_scan: bool,
 }
 
 impl KotoState {
@@ -91,6 +101,15 @@ impl KotoState {
             space_ptt_held: false,
             window_focused: false,
             dictation: DictationSession::default(),
+            detected_protected_process: None,
+            safe_mode_session_override: false,
+            safe_mode_override_confirm_open: false,
+            safe_process_input: TextEdit::default(),
+            safe_process_error: None,
+            safe_running_picker_open: false,
+            running_processes: Vec::new(),
+            last_process_scan_t: None,
+            live_process_scan: false,
         }
     }
 
@@ -102,6 +121,8 @@ impl KotoState {
     pub fn init_preferences(&mut self) {
         self.app_settings = AppSettings::load();
         self.persist_settings = true;
+        self.live_process_scan = true;
+        self.refresh_detected_protected_process();
         self.theme = if self.app_settings.dark_mode {
             ThemeTokens::dark()
         } else {
@@ -212,9 +233,16 @@ impl KotoState {
                 self.dictation.copy_in_flight = true;
                 tx.copy_then(entry.text, |s: &mut KotoState, res, _| {
                     s.dictation.copy_in_flight = false;
+                    if s.live_process_scan {
+                        s.refresh_detected_protected_process();
+                    }
+                    let auto_paste = s.effective_auto_paste();
+                    let blocked = s.blocked_process_for_paste().map(str::to_string);
                     crate::paste::finish_copied_delivery(
                         res,
                         s.window_focused,
+                        auto_paste,
+                        blocked.as_deref(),
                         &mut s.dictation.last_status_notice,
                     );
                 });
@@ -300,6 +328,9 @@ impl KotoState {
             let was_closed = self.active_panel == ActivePanel::None;
             self.active_panel = ActivePanel::Settings;
             self.refresh_input_devices();
+            if self.settings_tab == SettingsTab::Safety && self.live_process_scan {
+                self.refresh_detected_protected_process();
+            }
             if was_closed {
                 self.field.trigger_emerge_pulse();
                 self.sync_uniforms();
@@ -307,10 +338,24 @@ impl KotoState {
         }
     }
 
+    pub fn select_settings_tab(&mut self, tab: SettingsTab) {
+        self.settings_tab = tab;
+        self.mic_dropdown_open = false;
+        self.safe_mode_override_confirm_open = false;
+        self.safe_running_picker_open = false;
+        self.safe_process_error = None;
+        if tab == SettingsTab::Safety && self.live_process_scan {
+            self.refresh_detected_protected_process();
+        }
+    }
+
     pub fn close_panel(&mut self) {
         if self.active_panel != ActivePanel::None {
             self.active_panel = ActivePanel::None;
             self.mic_dropdown_open = false;
+            self.safe_mode_override_confirm_open = false;
+            self.safe_running_picker_open = false;
+            self.safe_process_error = None;
             self.field.trigger_reclaim_pulse();
             self.sync_uniforms();
         }
@@ -395,6 +440,7 @@ impl KotoState {
         self.last_envelope = telemetry.envelope;
 
         self.field.step(dt, telemetry, &self.shared.config);
+        self.maybe_poll_protected_processes(t);
         if self.shared.is_listening {
             self.dictation
                 .sync_pill_live(self.field.mini_wave_params(), self.scaled_telemetry_bands());
