@@ -39,13 +39,26 @@ fn poll(s: &mut KotoState, t: f64, tx: &mut Tx) -> bool {
     true
 }
 
-fn on_key(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {
+fn on_key(s: &mut KotoState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods != Mods::default() {
         return false;
     }
     match &ev.key {
         Key::Text(t) if t == " " => {
+            if s.safe_mode_override_confirm_open {
+                return false;
+            }
+            if tx
+                .focused()
+                .is_some_and(|k| k != "settings-panel" && k != "history-panel")
+            {
+                return false;
+            }
             s.handle_space_key_down();
+            true
+        }
+        Key::Escape if s.safe_mode_override_confirm_open => {
+            s.cancel_safe_mode_override_confirm();
             true
         }
         Key::Escape if s.mic_dropdown_open => {
@@ -65,7 +78,8 @@ fn on_key(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {
 }
 
 fn on_key_up_capture(s: &mut KotoState, ev: &KeyEvent, _: &mut Tx) -> bool {
-    if s.app_settings.dictation_mode == DictationMode::PushToTalk
+    if s.space_ptt_held
+        && s.app_settings.dictation_mode == DictationMode::PushToTalk
         && matches!(&ev.key, Key::Text(t) if t == " ")
     {
         s.set_listening(false);
@@ -117,6 +131,10 @@ fn main() {
             ("transcription", |s: &mut KotoState| {
                 s.active_panel = ActivePanel::Settings;
                 s.settings_tab = SettingsTab::Transcription;
+            }),
+            ("safety", |s: &mut KotoState| {
+                s.active_panel = ActivePanel::Settings;
+                s.settings_tab = SettingsTab::Safety;
             }),
             ("history", |s: &mut KotoState| {
                 s.active_panel = ActivePanel::History

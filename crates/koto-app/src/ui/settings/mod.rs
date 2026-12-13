@@ -4,6 +4,8 @@ mod model_cards;
 mod models;
 mod overlay;
 mod safety;
+#[cfg(test)]
+mod safety_tests;
 mod widgets;
 
 use rune::{Color, El, Icon, ScrollSpec, TextStyle, col, icon, row, text};
@@ -11,7 +13,7 @@ use rune::{Color, El, Icon, ScrollSpec, TextStyle, col, icon, row, text};
 use crate::app_state::{KotoState, SettingsTab};
 use crate::assets::{AUDIO_WAVE, MIC_01, PIP_ON, SHIELD_01, SLIDERS_HORIZONTAL};
 use crate::theme::ThemeTokens;
-use crate::ui::floating_panel::floating_card_overlay;
+use crate::ui::floating_panel::floating_card_overlay_with_modal;
 
 fn nav_item(
     key: &'static str,
@@ -41,8 +43,7 @@ fn nav_item(
         .center_y()
         .gap(10.0)
         .on_press(move |s: &mut KotoState| {
-            s.settings_tab = tab;
-            s.mic_dropdown_open = false;
+            s.select_settings_tab(tab);
         })
         .child(icon(svg_icon, 14.0).color(if active {
             theme.text_primary
@@ -140,12 +141,17 @@ pub fn render(s: &KotoState, win_size: (f32, f32)) -> El {
         .child(sidebar)
         .child(content_scroll);
 
-    floating_card_overlay(
+    let modal_overlay = s
+        .safe_mode_override_confirm_open
+        .then(|| safety::render_override_confirm_modal(s));
+
+    floating_card_overlay_with_modal(
         s,
         "settings-panel",
         "Settings",
         "close-settings",
         (card_w, card_h),
         body,
+        modal_overlay,
     )
 }
