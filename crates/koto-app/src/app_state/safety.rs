@@ -79,6 +79,10 @@ impl KotoState {
             self.safe_mode_override_confirm_open = true;
             return;
         }
+        if self.safe_mode_session_override {
+            self.safe_mode_override_confirm_open = false;
+            return;
+        }
         self.app_settings.auto_paste = true;
         self.safe_mode_override_confirm_open = false;
         self.save_app_settings();

@@ -92,6 +92,11 @@ fn detected_process_shows_notice_and_requires_session_override_confirmation() {
     assert!(rt.state.safe_mode_session_override);
     assert!(rt.state.effective_auto_paste());
     assert!(!rt.state.app_settings.auto_paste);
+
+    // Re-clicking On while session override is active must not persist auto_paste = true.
+    click_key(&mut rt, "safe-autopaste-on");
+    assert!(rt.state.safe_mode_session_override);
+    assert!(!rt.state.app_settings.auto_paste);
 }
 
 #[test]
