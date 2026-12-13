@@ -279,10 +279,7 @@ pub fn render(s: &KotoState) -> El {
                 .fill(t.bg_surface)
                 .border(1.0, t.border_subtle)
                 .color(t.text_primary)
-                .placeholder(
-                    "Type or pick process (e.g. PathOfExileSteam.exe)",
-                    t.text_dim,
-                )
+                .placeholder("Type or pick a process…", t.text_dim)
                 .caret(t.accent_primary, t.accent_soft)
                 .on_edit(|s: &mut KotoState| &mut s.safe_process_input)
                 .on_input_change(|s: &mut KotoState, _| s.safe_process_error = None)
