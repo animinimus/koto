@@ -236,7 +236,7 @@ impl KotoState {
                     if s.live_process_scan {
                         s.refresh_detected_protected_process();
                     }
-                    let auto_paste = s.app_settings.auto_paste;
+                    let auto_paste = s.effective_auto_paste();
                     let blocked = s.blocked_process_for_paste().map(str::to_string);
                     crate::paste::finish_copied_delivery(
                         res,

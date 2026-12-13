@@ -173,7 +173,7 @@ pub fn render(s: &KotoState) -> El {
 
     let (chip_label, chip_color) = if blocked_by_process {
         ("Active", t.accent_amber)
-    } else if s.safe_mode_session_override && s.detected_protected_process.is_some() {
+    } else if s.safe_mode_session_override {
         ("Session Override", t.accent_amber)
     } else if s.app_settings.auto_paste {
         ("Ready", t.accent_green)
@@ -230,7 +230,7 @@ pub fn render(s: &KotoState) -> El {
                         "safe-autopaste-on",
                         "On",
                         effective_on,
-                        s.safe_mode_session_override && s.detected_protected_process.is_some(),
+                        s.safe_mode_session_override,
                         t,
                         |s: &mut KotoState| s.request_auto_paste_on(),
                     ))

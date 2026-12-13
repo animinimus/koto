@@ -56,7 +56,8 @@ impl KotoState {
 
     /// Returns `true` when dictation output will auto-paste into external apps.
     pub fn effective_auto_paste(&self) -> bool {
-        self.app_settings.auto_paste && !self.is_auto_paste_blocked_by_process()
+        self.safe_mode_session_override
+            || (self.app_settings.auto_paste && !self.is_auto_paste_blocked_by_process())
     }
 
     /// Returns the running process name blocking auto-paste, if auto-paste is otherwise enabled.
@@ -91,12 +92,10 @@ impl KotoState {
         self.save_app_settings();
     }
 
-    /// Confirms enabling Auto-Paste for this session only while a listed process is active.
+    /// Confirms enabling Auto-Paste for this session only without altering saved preferences.
     pub fn confirm_safe_mode_override(&mut self) {
         self.safe_mode_session_override = true;
-        self.app_settings.auto_paste = true;
         self.safe_mode_override_confirm_open = false;
-        self.save_app_settings();
     }
 
     /// Dismisses the session override warning without changing Auto-Paste state.

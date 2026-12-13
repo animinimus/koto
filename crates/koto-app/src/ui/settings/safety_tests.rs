@@ -83,6 +83,15 @@ fn detected_process_shows_notice_and_requires_session_override_confirmation() {
     click_key(&mut rt, "safe-autopaste-off");
     assert!(!rt.state.safe_mode_session_override);
     assert!(!rt.state.effective_auto_paste());
+
+    // Confirming override while saved auto_paste was false keeps saved auto_paste false.
+    assert!(!rt.state.app_settings.auto_paste);
+    click_key(&mut rt, "safe-autopaste-on");
+    assert!(rt.find("safe-override-modal").is_some());
+    click_key(&mut rt, "safe-override-confirm");
+    assert!(rt.state.safe_mode_session_override);
+    assert!(rt.state.effective_auto_paste());
+    assert!(!rt.state.app_settings.auto_paste);
 }
 
 #[test]

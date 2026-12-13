@@ -50,10 +50,12 @@ where
         let Some(base) = normalize_process_name(raw.as_ref()) else {
             continue;
         };
-        let lower = base.to_ascii_lowercase();
         #[cfg(any(target_os = "windows", test))]
-        if IGNORED_SYSTEM_PROCESSES.contains(&lower.as_str()) {
-            continue;
+        {
+            let lower = base.to_ascii_lowercase();
+            if IGNORED_SYSTEM_PROCESSES.contains(&lower.as_str()) {
+                continue;
+            }
         }
         if own_exe.is_some_and(|own| base.eq_ignore_ascii_case(own)) {
             continue;
@@ -188,10 +190,11 @@ pub fn find_active_protected_process(protected_list: &[String]) -> Option<String
             .args(["-axo", "comm="])
             .output()
         else {
-            return None;
+            // Fail closed when process enumeration is unavailable while protections are configured.
+            return Some("a protected process".to_string());
         };
         if !output.status.success() {
-            return None;
+            return Some("a protected process".to_string());
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
         for line in stdout.lines() {
