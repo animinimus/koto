@@ -84,3 +84,9 @@ pub static SLIDERS_HORIZONTAL: Icon = Icon {
     view: 24.0,
     body: r#"<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 7h10m4 0h2M4 17h4m4 0h8M14 5v4M8 15v4"/>"#,
 };
+
+pub static INFORMATION_CIRCLE: Icon = Icon {
+    name: "information-circle",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4.5m0-3.5h.01"/></g>"#,
+};

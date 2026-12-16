@@ -1,6 +1,7 @@
-use rune::{Color, El, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
 
 use crate::app_state::KotoState;
+use crate::assets::INFORMATION_CIRCLE;
 use crate::theme::ThemeTokens;
 
 /// Shared horizontal stepper row (`−` / value / `+`) for numeric settings.
@@ -145,22 +146,169 @@ pub fn surface_card(key: &'static str, theme: &ThemeTokens, child: El) -> El {
         .child(child)
 }
 
-/// Compact muted pill label (no numeric counts).
-pub fn status_pill(label: impl Into<String>, color: Color, theme: &ThemeTokens) -> El {
+/// Semantic tone for dotless status pills whose state is conveyed by container color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum StatusTone {
+    Neutral,
+    Accent,
+    Green,
+    Amber,
+}
+
+/// Compact dotless status pill whose container color conveys state.
+pub fn status_pill(label: impl Into<String>, tone: StatusTone, theme: &ThemeTokens) -> El {
+    let (fill, border, fg) = match tone {
+        StatusTone::Neutral => (theme.bg_cutout, theme.border_subtle, theme.text_muted),
+        StatusTone::Accent => (
+            theme.accent_soft,
+            theme.accent_primary.alpha(0.55),
+            theme.accent_primary,
+        ),
+        StatusTone::Green => (
+            theme.accent_green_soft,
+            theme.accent_green.alpha(0.55),
+            theme.accent_green,
+        ),
+        StatusTone::Amber => (
+            theme.accent_amber_soft,
+            theme.accent_amber.alpha(0.55),
+            theme.accent_amber,
+        ),
+    };
+
     row()
         .px(9.0)
         .py(4.0)
         .radius(7.0)
-        .fill(theme.bg_surface)
+        .fill(fill)
+        .border(1.0, border)
+        .center_y()
+        .child(text(label).font(TextStyle::new(11.5, 500.0)).color(fg))
+}
+
+/// Capsule toggle switch with a white thumb for boolean settings.
+pub fn toggle_switch(
+    key: impl Into<String>,
+    label: &'static str,
+    active: bool,
+    theme: &ThemeTokens,
+    on_press: impl Fn(&mut KotoState) + 'static,
+) -> El {
+    let track_fill = if active {
+        theme.switch_on_track
+    } else {
+        theme.switch_off_track
+    };
+    let track_border = if active {
+        theme.accent_primary.alpha(0.65)
+    } else {
+        theme.border_strong
+    };
+    let thumb = el()
+        .size(16.0, 16.0)
+        .radius(8.0)
+        .fill(theme.switch_thumb)
+        .shadow(1.0, 3.0, Color::BLACK.alpha(0.25));
+
+    let mut track = row()
+        .key(key.into())
+        .role("switch")
+        .label(label)
+        .checked(active)
+        .focusable(true)
+        .size(38.0, 22.0)
+        .padding(3.0)
+        .radius(11.0)
+        .fill(track_fill)
+        .border(1.0, track_border)
+        .center_y()
+        .on_press(on_press);
+
+    if active {
+        track = track.justify_end();
+    }
+
+    track.child(thumb)
+}
+
+/// One option inside [`segmented_pair`].
+pub struct SegmentOption<F: Fn(&mut KotoState) + 'static> {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub active: bool,
+    pub amber: bool,
+    pub on_press: F,
+}
+
+/// Negative-space cutout segmented control holding two mutually exclusive choices.
+pub fn segmented_pair<F1, F2>(
+    left: SegmentOption<F1>,
+    right: SegmentOption<F2>,
+    theme: &ThemeTokens,
+) -> El
+where
+    F1: Fn(&mut KotoState) + 'static,
+    F2: Fn(&mut KotoState) + 'static,
+{
+    fn segment<F: Fn(&mut KotoState) + 'static>(opt: SegmentOption<F>, theme: &ThemeTokens) -> El {
+        let (fill, border, fg) = if opt.active && opt.amber {
+            (
+                theme.accent_amber_soft,
+                theme.accent_amber,
+                theme.accent_amber,
+            )
+        } else if opt.active {
+            (
+                theme.accent_soft,
+                theme.accent_primary.alpha(0.65),
+                theme.text_primary,
+            )
+        } else {
+            (Color::TRANSPARENT, Color::TRANSPARENT, theme.text_muted)
+        };
+
+        el().key(opt.key)
+            .role("button")
+            .label(opt.label)
+            .checked(opt.active)
+            .focusable(true)
+            .px(10.0)
+            .py(4.0)
+            .radius(6.0)
+            .fill(fill)
+            .border(1.0, border)
+            .hover(theme.bg_surface_hover)
+            .press(theme.bg_surface)
+            .center()
+            .on_press(opt.on_press)
+            .child(
+                text(opt.label)
+                    .font(TextStyle::new(12.0, if opt.active { 500.0 } else { 450.0 }))
+                    .color(fg),
+            )
+    }
+
+    row()
+        .padding(3.0)
+        .gap(2.0)
+        .radius(8.0)
+        .fill(theme.bg_cutout)
         .border(1.0, theme.border_subtle)
         .center_y()
-        .gap(6.0)
-        .child(el().size(6.0, 6.0).radius(3.0).fill(color))
-        .child(
-            text(label)
-                .font(TextStyle::new(11.5, 500.0))
-                .color(theme.text_muted),
-        )
+        .child(segment(left, theme))
+        .child(segment(right, theme))
+}
+
+/// Compact info icon (`ⓘ`) showing a hover tooltip when a setting name needs context.
+pub fn info_badge(key: &'static str, tooltip: &'static str, theme: &ThemeTokens) -> El {
+    el().key(key)
+        .size(18.0, 18.0)
+        .radius(9.0)
+        .center()
+        .help(tooltip)
+        .hover(theme.bg_surface_hover)
+        .child(icon(&INFORMATION_CIRCLE, 13.0).color(theme.text_dim))
 }
 
 fn styled_chip(key: impl Into<String>, label: &str, active: bool, theme: &ThemeTokens) -> El {

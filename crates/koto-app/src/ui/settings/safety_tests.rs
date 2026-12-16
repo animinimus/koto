@@ -176,20 +176,19 @@ fn add_row_controls_match_input_height_and_running_picker_toggles_processes() {
     };
 
     let input_h = height_of(&rt, "safe-process-input");
-    let picker_h = height_of(&rt, "safe-running-picker-trigger");
     let add_h = height_of(&rt, "safe-process-add");
     assert!(
-        (input_h - add_h).abs() < 0.5 && (input_h - picker_h).abs() < 0.5,
-        "expected equal control heights: input={input_h}, picker={picker_h}, add={add_h}"
+        (input_h - add_h).abs() < 0.5,
+        "expected equal control heights: input={input_h}, add={add_h}"
     );
+    assert!(rt.find("safe-running-picker-trigger").is_none());
 
-    // Open Running picker and click an item to add it.
-    click_key(&mut rt, "safe-running-picker-trigger");
+    // Focusing the input automatically reveals the inline running-processes picker.
+    click_key(&mut rt, "safe-process-input");
     assert!(rt.state.safe_running_picker_open);
     assert!(rt.find("safe-running-picker-list").is_some());
 
     // Filter live by typing into the input.
-    click_key(&mut rt, "safe-process-input");
     for ch in "zzz".chars() {
         rt.key(KeyEvent {
             key: Key::Text(ch.to_string()),

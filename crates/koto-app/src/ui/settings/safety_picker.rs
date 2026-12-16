@@ -1,44 +1,8 @@
-use rune::{Color, El, ScrollSpec, TextStyle, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, TextStyle, col, el, row, text};
 
 use crate::app_state::KotoState;
-use crate::assets::ARROW_DOWN_01;
 use crate::settings_store::process_names_match;
 use crate::ui::settings::widgets::pill_button;
-
-/// Button aligned with the process text input that toggles the live running-process picker.
-pub fn render_running_picker_button(s: &KotoState) -> El {
-    let t = &s.theme;
-    let open = s.safe_running_picker_open;
-
-    row()
-        .key("safe-running-picker-trigger")
-        .role("button")
-        .label("Pick running process")
-        .checked(open)
-        .focusable(true)
-        .px(10.0)
-        .radius(8.0)
-        .fill(if open { t.accent_soft } else { t.bg_surface })
-        .border(
-            1.0,
-            if open {
-                t.accent_primary
-            } else {
-                t.border_subtle
-            },
-        )
-        .hover(t.bg_surface_hover)
-        .press(t.bg_surface)
-        .center()
-        .gap(6.0)
-        .on_press(KotoState::toggle_running_process_picker)
-        .child(
-            text("Running")
-                .font(TextStyle::new(12.0, if open { 500.0 } else { 450.0 }))
-                .color(if open { t.text_primary } else { t.text_muted }),
-        )
-        .child(icon(&ARROW_DOWN_01, 13.0).color(if open { t.text_primary } else { t.text_muted }))
-}
 
 /// Scrollable picker listing currently running executables (filtered by any text typed in the input).
 pub fn render_running_picker_dropdown(s: &KotoState) -> El {
@@ -64,6 +28,7 @@ pub fn render_running_picker_dropdown(s: &KotoState) -> El {
             el().key("safe-running-refresh")
                 .role("button")
                 .label("Refresh running processes")
+                .focusable(true)
                 .px(7.0)
                 .py(2.0)
                 .radius(6.0)
@@ -101,15 +66,20 @@ pub fn render_running_picker_dropdown(s: &KotoState) -> El {
             .role("button")
             .label(format!("Toggle {proc_name}"))
             .checked(added)
+            .focusable(true)
             .w_full()
             .px(10.0)
             .py(7.0)
             .radius(8.0)
-            .fill(if added { t.accent_soft } else { t.bg_surface })
+            .fill(if added {
+                t.accent_green_soft
+            } else {
+                t.bg_surface
+            })
             .border(
                 1.0,
                 if added {
-                    t.accent_primary
+                    t.accent_green.alpha(0.55)
                 } else {
                     t.border_subtle
                 },
@@ -121,24 +91,12 @@ pub fn render_running_picker_dropdown(s: &KotoState) -> El {
             .gap(8.0)
             .on_press(move |s: &mut KotoState| s.pick_running_process(name_for_click.clone()))
             .child(
-                row()
+                text(proc_name)
                     .grow(1.0)
                     .min_w(0.0)
-                    .center_y()
-                    .gap(8.0)
-                    .child(el().size(6.0, 6.0).radius(3.0).fill(if added {
-                        t.accent_green
-                    } else {
-                        t.text_dim
-                    }))
-                    .child(
-                        text(proc_name)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate()
-                            .font(TextStyle::new(12.5, 450.0))
-                            .color(if added { t.text_primary } else { t.text_muted }),
-                    ),
+                    .truncate()
+                    .font(TextStyle::new(12.5, 450.0))
+                    .color(if added { t.text_primary } else { t.text_muted }),
             );
 
         if added {
@@ -171,11 +129,14 @@ pub fn render_running_picker_dropdown(s: &KotoState) -> El {
         .key("safe-running-picker-list")
         .w_full()
         .radius(10.0)
-        .fill(t.bg_canvas)
+        .fill(t.bg_cutout)
         .border(1.0, t.border_strong)
         .padding(8.0)
         .gap(6.0)
-        .on_escape(|s: &mut KotoState, _| s.safe_running_picker_open = false)
+        .on_escape(|s: &mut KotoState, _| {
+            s.safe_picker_suppressed = true;
+            s.safe_running_picker_open = false;
+        })
         .child(header)
         .child(list)
 }

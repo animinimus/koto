@@ -4,61 +4,10 @@ use crate::app_state::KotoState;
 use crate::assets::CANCEL_01;
 use crate::settings_store::process_names_match;
 use crate::theme::ThemeTokens;
-use crate::ui::settings::safety_picker::{
-    render_running_picker_button, render_running_picker_dropdown,
+use crate::ui::settings::safety_picker::render_running_picker_dropdown;
+use crate::ui::settings::widgets::{
+    SegmentOption, StatusTone, pill_button, segmented_pair, status_pill, surface_card,
 };
-use crate::ui::settings::widgets::{pill_button, status_pill, surface_card};
-
-fn toggle_chip(
-    key: &'static str,
-    label: &'static str,
-    active: bool,
-    amber: bool,
-    theme: &ThemeTokens,
-    on_press: impl Fn(&mut KotoState) + 'static,
-) -> El {
-    let fill = if active && amber {
-        theme.accent_amber_soft
-    } else if active {
-        theme.accent_soft
-    } else {
-        theme.bg_canvas
-    };
-    let border = if active && amber {
-        theme.accent_amber
-    } else if active {
-        theme.accent_primary
-    } else {
-        theme.border_subtle
-    };
-    let text_color = if active && amber {
-        theme.accent_amber
-    } else if active {
-        theme.text_primary
-    } else {
-        theme.text_muted
-    };
-
-    el().key(key)
-        .role("button")
-        .label(label)
-        .checked(active)
-        .focusable(true)
-        .px(10.0)
-        .py(5.0)
-        .radius(7.0)
-        .fill(fill)
-        .border(1.0, border)
-        .hover(theme.bg_surface_hover)
-        .press(theme.bg_surface)
-        .center()
-        .on_press(on_press)
-        .child(
-            text(label)
-                .font(TextStyle::new(12.0, if active { 500.0 } else { 450.0 }))
-                .color(text_color),
-        )
-}
 
 fn add_process_button(theme: &ThemeTokens) -> El {
     el().key("safe-process-add")
@@ -171,14 +120,14 @@ pub fn render(s: &KotoState) -> El {
         root = root.child(notice);
     }
 
-    let (chip_label, chip_color) = if blocked_by_process {
-        ("Active", t.accent_amber)
+    let (chip_label, chip_tone) = if blocked_by_process {
+        ("Active", StatusTone::Amber)
     } else if s.safe_mode_session_override {
-        ("Session Override", t.accent_amber)
+        ("Session Override", StatusTone::Amber)
     } else if s.app_settings.auto_paste {
-        ("Ready", t.accent_green)
+        ("Ready", StatusTone::Green)
     } else {
-        ("Paused", t.text_dim)
+        ("Paused", StatusTone::Neutral)
     };
 
     let header = col()
@@ -198,7 +147,7 @@ pub fn render(s: &KotoState) -> El {
                 )
                 .child(
                     el().key("safe-mode-status-chip")
-                        .child(status_pill(chip_label, chip_color, t)),
+                        .child(status_pill(chip_label, chip_tone, t)),
                 ),
         )
         .child(
@@ -222,27 +171,23 @@ pub fn render(s: &KotoState) -> El {
                     .font(TextStyle::new(13.5, 500.0))
                     .color(t.text_primary),
             )
-            .child(
-                row()
-                    .center_y()
-                    .gap(6.0)
-                    .child(toggle_chip(
-                        "safe-autopaste-on",
-                        "On",
-                        effective_on,
-                        s.safe_mode_session_override,
-                        t,
-                        |s: &mut KotoState| s.request_auto_paste_on(),
-                    ))
-                    .child(toggle_chip(
-                        "safe-autopaste-off",
-                        "Off",
-                        !effective_on,
-                        blocked_by_process,
-                        t,
-                        |s: &mut KotoState| s.set_auto_paste_off(),
-                    )),
-            ),
+            .child(segmented_pair(
+                SegmentOption {
+                    key: "safe-autopaste-on",
+                    label: "On",
+                    active: effective_on,
+                    amber: s.safe_mode_session_override,
+                    on_press: |s: &mut KotoState| s.request_auto_paste_on(),
+                },
+                SegmentOption {
+                    key: "safe-autopaste-off",
+                    label: "Off",
+                    active: !effective_on,
+                    amber: blocked_by_process,
+                    on_press: |s: &mut KotoState| s.set_auto_paste_off(),
+                },
+                t,
+            )),
     );
 
     let mut proc_header = row().w_full().center_y().justify_between().gap(8.0).child(
@@ -277,27 +222,57 @@ pub fn render(s: &KotoState) -> El {
                 .py(7.0)
                 .radius(8.0)
                 .fill(t.bg_surface)
-                .border(1.0, t.border_subtle)
+                .border(
+                    1.0,
+                    if s.safe_running_picker_open {
+                        t.accent_primary
+                    } else {
+                        t.border_subtle
+                    },
+                )
                 .color(t.text_primary)
-                .placeholder("Type or pick a process…", t.text_dim)
+                .placeholder("Type or pick a running process…", t.text_dim)
                 .caret(t.accent_primary, t.accent_soft)
                 .on_edit(|s: &mut KotoState| &mut s.safe_process_input)
-                .on_input_change(|s: &mut KotoState, _| s.safe_process_error = None)
+                .on_input_change(|s: &mut KotoState, _| {
+                    s.safe_process_error = None;
+                    s.safe_picker_suppressed = false;
+                    s.open_running_process_picker();
+                })
+                .on_any_press(|s: &mut KotoState, _, _, _| {
+                    s.safe_picker_suppressed = false;
+                    s.open_running_process_picker();
+                })
                 .on_submit(|s: &mut KotoState, _| s.add_protected_process()),
         )
-        .child(render_running_picker_button(s))
         .child(add_process_button(t));
+
+    let mut combobox = col()
+        .key("safe-process-combobox")
+        .w_full()
+        .gap(8.0)
+        .on_focus_within_change(|s: &mut KotoState, within, _| {
+            if within {
+                if !s.safe_picker_suppressed {
+                    s.open_running_process_picker();
+                }
+                s.safe_picker_suppressed = false;
+            } else {
+                s.safe_running_picker_open = false;
+            }
+        })
+        .child(add_row);
+
+    if s.safe_running_picker_open {
+        combobox = combobox.child(render_running_picker_dropdown(s));
+    }
 
     let mut process_section = col()
         .key("safe-process-section")
         .w_full()
         .gap(10.0)
         .child(proc_header)
-        .child(add_row);
-
-    if s.safe_running_picker_open {
-        process_section = process_section.child(render_running_picker_dropdown(s));
-    }
+        .child(combobox);
 
     if let Some(err) = &s.safe_process_error {
         process_section = process_section.child(
