@@ -1,9 +1,11 @@
 use koto_asr::{DownloadStatus, EngineLoadState, ExecutionMode, ModelId, is_model_installed};
-use rune::{El, FileDialogOptions, TextStyle, Tx, col, el, row, text};
+use rune::{El, FileDialogOptions, TextStyle, Tx, col, row, text};
 
 use crate::app_state::KotoState;
 use crate::ui::settings::model_cards::render_model_card;
-use crate::ui::settings::widgets::{pill_button, pill_button_tx, surface_card};
+use crate::ui::settings::widgets::{
+    SegmentOption, info_badge, pill_button, pill_button_tx, segmented_pair, toggle_switch,
+};
 
 /// Transcription tab: engine/VAD status, live preview, hardware execution, local ONNX models, and custom folder.
 pub fn render(s: &KotoState) -> El {
@@ -13,7 +15,7 @@ pub fn render(s: &KotoState) -> El {
     let dl_status = &s.asr_download;
     let any_downloading = matches!(dl_status, DownloadStatus::Running { .. });
 
-    let (status_color, status_text) = match &snap.engine_state {
+    let (banner_fill, banner_border, status_text) = match &snap.engine_state {
         EngineLoadState::Ready {
             model_label,
             backend_label,
@@ -25,23 +27,31 @@ pub fn render(s: &KotoState) -> El {
                 "Utterance"
             };
             (
-                t.accent_green,
+                t.accent_green_soft,
+                t.accent_green.alpha(0.45),
                 format!("{model_label} · {backend_label} · {mode}"),
             )
         }
         EngineLoadState::Loading(name) => (
-            t.accent_primary,
+            t.accent_soft,
+            t.accent_primary.alpha(0.45),
             format!("Loading {name} into ONNX Runtime…"),
         ),
         EngineLoadState::NoModelDownloaded => (
-            t.text_dim,
+            t.bg_surface,
+            t.border_subtle,
             "No model installed yet · Download a model below to start transcribing".to_string(),
         ),
         EngineLoadState::ModelNotLoaded => (
-            t.text_dim,
+            t.bg_surface,
+            t.border_subtle,
             "Select an installed model or set a local folder path".to_string(),
         ),
-        EngineLoadState::Error(err) => (t.dither_yell, format!("Engine error: {err}")),
+        EngineLoadState::Error(err) => (
+            t.accent_red_soft,
+            t.dither_yell.alpha(0.55),
+            format!("Engine error: {err}"),
+        ),
     };
 
     let vad_label = if snap.vad_ready {
@@ -50,37 +60,31 @@ pub fn render(s: &KotoState) -> El {
         "Silero VAD downloads automatically with your first model"
     };
 
-    let status_banner = surface_card(
-        "asr-status-banner",
-        t,
-        col()
-            .gap(4.0)
-            .child(
-                row()
-                    .w_full()
-                    .min_w(0.0)
-                    .center_y()
-                    .gap(8.0)
-                    .child(el().size(7.0, 7.0).radius(4.0).fill(status_color))
-                    .child(
-                        text(status_text)
-                            .key("asr-engine-status-text")
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .wrap()
-                            .font(TextStyle::new(13.5, 500.0))
-                            .color(t.text_primary),
-                    ),
-            )
-            .child(
-                text(vad_label)
-                    .key("asr-vad-status-text")
-                    .w_full()
-                    .wrap()
-                    .font(TextStyle::new(12.0, 400.0))
-                    .color(t.text_muted),
-            ),
-    );
+    let status_banner = col()
+        .key("asr-status-banner")
+        .w_full()
+        .px(13.0)
+        .py(11.0)
+        .radius(10.0)
+        .fill(banner_fill)
+        .border(1.0, banner_border)
+        .gap(4.0)
+        .child(
+            text(status_text)
+                .key("asr-engine-status-text")
+                .w_full()
+                .wrap()
+                .font(TextStyle::new(13.5, 500.0))
+                .color(t.text_primary),
+        )
+        .child(
+            text(vad_label)
+                .key("asr-vad-status-text")
+                .w_full()
+                .wrap()
+                .font(TextStyle::new(12.0, 400.0))
+                .color(t.text_muted),
+        );
 
     let live_preview_row = row()
         .key("asr-live-preview-row")
@@ -89,26 +93,23 @@ pub fn render(s: &KotoState) -> El {
         .justify_between()
         .gap(12.0)
         .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
+            row()
+                .center_y()
+                .gap(6.0)
                 .child(
                     text("Live Preview")
                         .font(TextStyle::new(13.5, 500.0))
                         .color(t.text_primary),
                 )
-                .child(
-                    text("Stream interim words in real time while speaking.")
-                        .w_full()
-                        .wrap()
-                        .font(TextStyle::new(12.0, 400.0))
-                        .color(t.text_muted),
-                ),
+                .child(info_badge(
+                    "live-preview-info",
+                    "Stream interim words in real time while speaking.",
+                    t,
+                )),
         )
-        .child(pill_button(
+        .child(toggle_switch(
             "toggle-live-preview",
-            if settings.live_preview { "On" } else { "Off" },
+            "Live Preview",
             settings.live_preview,
             t,
             |s: &mut KotoState| s.set_asr_live_preview(!s.asr_settings.live_preview),
@@ -125,25 +126,23 @@ pub fn render(s: &KotoState) -> El {
                 .font(TextStyle::new(13.5, 500.0))
                 .color(t.text_primary),
         )
-        .child(
-            row()
-                .center_y()
-                .gap(6.0)
-                .child(pill_button(
-                    "exec-auto-dml",
-                    ExecutionMode::AutoDirectMl.label(),
-                    settings.execution_mode == ExecutionMode::AutoDirectMl,
-                    t,
-                    |s: &mut KotoState| s.set_asr_execution_mode(ExecutionMode::AutoDirectMl),
-                ))
-                .child(pill_button(
-                    "exec-cpu",
-                    ExecutionMode::Cpu.label(),
-                    settings.execution_mode == ExecutionMode::Cpu,
-                    t,
-                    |s: &mut KotoState| s.set_asr_execution_mode(ExecutionMode::Cpu),
-                )),
-        );
+        .child(segmented_pair(
+            SegmentOption {
+                key: "exec-auto-dml",
+                label: ExecutionMode::AutoDirectMl.label(),
+                active: settings.execution_mode == ExecutionMode::AutoDirectMl,
+                amber: false,
+                on_press: |s: &mut KotoState| s.set_asr_execution_mode(ExecutionMode::AutoDirectMl),
+            },
+            SegmentOption {
+                key: "exec-cpu",
+                label: ExecutionMode::Cpu.label(),
+                active: settings.execution_mode == ExecutionMode::Cpu,
+                amber: false,
+                on_press: |s: &mut KotoState| s.set_asr_execution_mode(ExecutionMode::Cpu),
+            },
+            t,
+        ));
 
     let mut catalog = col().key("model-catalog").w_full().gap(8.0);
     for model_id in ModelId::ALL_CATALOG {

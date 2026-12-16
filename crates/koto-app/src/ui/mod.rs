@@ -48,13 +48,23 @@ pub fn view(s: &KotoState, cx: &mut Cx<KotoState>) -> El {
         .grow(1.0)
         .on_drag(handle_canvas_drag);
 
-    let mut workspace = col()
-        .key("koto-workspace")
+    let mut backdrop = col()
+        .key("workspace-backdrop")
         .w_full()
         .grow(1.0)
         .child(dither_field)
         .child(interactive_stage)
         .child(dock::render(s));
+
+    if s.active_panel != ActivePanel::None {
+        backdrop = backdrop.blur(5.0);
+    }
+
+    let mut workspace = col()
+        .key("koto-workspace")
+        .w_full()
+        .grow(1.0)
+        .child(backdrop);
 
     match s.active_panel {
         ActivePanel::None => {}
@@ -146,28 +156,28 @@ mod tests {
         assert!(rt.find("general-start-tray-card").is_some());
 
         assert!(rt.state.app_settings.close_to_tray);
-        let (tc_off_x, tc_off_y) = rt.find("tray-close-off").unwrap();
-        rt.pointer_down(tc_off_x, tc_off_y);
-        rt.pointer_up(tc_off_x, tc_off_y);
+        let (tc_x, tc_y) = rt.find("tray-close-toggle").unwrap();
+        rt.pointer_down(tc_x, tc_y);
+        rt.pointer_up(tc_x, tc_y);
         rt.frame(1.0 / 60.0);
         assert!(!rt.state.app_settings.close_to_tray);
 
-        let (tc_on_x, tc_on_y) = rt.find("tray-close-on").unwrap();
-        rt.pointer_down(tc_on_x, tc_on_y);
-        rt.pointer_up(tc_on_x, tc_on_y);
+        let (tc_x, tc_y) = rt.find("tray-close-toggle").unwrap();
+        rt.pointer_down(tc_x, tc_y);
+        rt.pointer_up(tc_x, tc_y);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.app_settings.close_to_tray);
 
         assert!(!rt.state.app_settings.start_in_tray);
-        let (ts_on_x, ts_on_y) = rt.find("tray-start-on").unwrap();
-        rt.pointer_down(ts_on_x, ts_on_y);
-        rt.pointer_up(ts_on_x, ts_on_y);
+        let (ts_x, ts_y) = rt.find("tray-start-toggle").unwrap();
+        rt.pointer_down(ts_x, ts_y);
+        rt.pointer_up(ts_x, ts_y);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.app_settings.start_in_tray);
 
-        let (ts_off_x, ts_off_y) = rt.find("tray-start-off").unwrap();
-        rt.pointer_down(ts_off_x, ts_off_y);
-        rt.pointer_up(ts_off_x, ts_off_y);
+        let (ts_x, ts_y) = rt.find("tray-start-toggle").unwrap();
+        rt.pointer_down(ts_x, ts_y);
+        rt.pointer_up(ts_x, ts_y);
         rt.frame(1.0 / 60.0);
         assert!(!rt.state.app_settings.start_in_tray);
 

@@ -18,11 +18,13 @@ impl KotoState {
         self.running_processes = list_running_processes();
     }
 
-    /// Toggles the Running Processes dropdown picker and refreshes live process names when opened.
-    pub fn toggle_running_process_picker(&mut self) {
-        self.safe_running_picker_open = !self.safe_running_picker_open;
-        if self.safe_running_picker_open && self.live_process_scan {
-            self.refresh_running_processes();
+    /// Opens the inline running-processes picker on input focus and refreshes live process names.
+    pub fn open_running_process_picker(&mut self) {
+        if !self.safe_running_picker_open {
+            self.safe_running_picker_open = true;
+            if self.live_process_scan {
+                self.refresh_running_processes();
+            }
         }
     }
 

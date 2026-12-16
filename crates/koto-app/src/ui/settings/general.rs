@@ -2,9 +2,11 @@ use rune::{El, TextStyle, col, row, text};
 
 use crate::app_state::KotoState;
 use crate::settings_store::DictationMode;
-use crate::ui::settings::widgets::{pill_button, status_pill, surface_card};
+use crate::ui::settings::widgets::{
+    SegmentOption, StatusTone, segmented_pair, status_pill, surface_card, toggle_switch,
+};
 
-/// General tab: startup, close-to-tray, dictation mode, shortcut, and theme appearance.
+/// General tab: startup, tray behavior, dictation mode, shortcut, and theme appearance.
 pub fn render(s: &KotoState) -> El {
     let t = &s.theme;
 
@@ -21,7 +23,7 @@ pub fn render(s: &KotoState) -> El {
                     .font(TextStyle::new(13.5, 500.0))
                     .color(t.text_primary),
             )
-            .child(status_pill("Upcoming", t.accent_primary, t)),
+            .child(status_pill("Upcoming", StatusTone::Neutral, t)),
     );
 
     let close_to_tray_card = surface_card(
@@ -37,25 +39,13 @@ pub fn render(s: &KotoState) -> El {
                     .font(TextStyle::new(13.5, 500.0))
                     .color(t.text_primary),
             )
-            .child(
-                row()
-                    .center_y()
-                    .gap(6.0)
-                    .child(pill_button(
-                        "tray-close-on",
-                        "On",
-                        s.app_settings.close_to_tray,
-                        t,
-                        |s: &mut KotoState| s.set_close_to_tray(true),
-                    ))
-                    .child(pill_button(
-                        "tray-close-off",
-                        "Off",
-                        !s.app_settings.close_to_tray,
-                        t,
-                        |s: &mut KotoState| s.set_close_to_tray(false),
-                    )),
-            ),
+            .child(toggle_switch(
+                "tray-close-toggle",
+                "Close to System Tray",
+                s.app_settings.close_to_tray,
+                t,
+                |s: &mut KotoState| s.set_close_to_tray(!s.app_settings.close_to_tray),
+            )),
     );
 
     let start_in_tray_card = surface_card(
@@ -71,25 +61,13 @@ pub fn render(s: &KotoState) -> El {
                     .font(TextStyle::new(13.5, 500.0))
                     .color(t.text_primary),
             )
-            .child(
-                row()
-                    .center_y()
-                    .gap(6.0)
-                    .child(pill_button(
-                        "tray-start-on",
-                        "On",
-                        s.app_settings.start_in_tray,
-                        t,
-                        |s: &mut KotoState| s.set_start_in_tray(true),
-                    ))
-                    .child(pill_button(
-                        "tray-start-off",
-                        "Off",
-                        !s.app_settings.start_in_tray,
-                        t,
-                        |s: &mut KotoState| s.set_start_in_tray(false),
-                    )),
-            ),
+            .child(toggle_switch(
+                "tray-start-toggle",
+                "Start in System Tray",
+                s.app_settings.start_in_tray,
+                t,
+                |s: &mut KotoState| s.set_start_in_tray(!s.app_settings.start_in_tray),
+            )),
     );
 
     let dictation_mode_card = surface_card(
@@ -105,25 +83,23 @@ pub fn render(s: &KotoState) -> El {
                     .font(TextStyle::new(13.5, 500.0))
                     .color(t.text_primary),
             )
-            .child(
-                row()
-                    .center_y()
-                    .gap(6.0)
-                    .child(pill_button(
-                        "mode-toggle",
-                        "Toggle",
-                        s.app_settings.dictation_mode == DictationMode::Toggle,
-                        t,
-                        |s: &mut KotoState| s.set_dictation_mode(DictationMode::Toggle),
-                    ))
-                    .child(pill_button(
-                        "mode-ptt",
-                        "Push-to-Talk",
-                        s.app_settings.dictation_mode == DictationMode::PushToTalk,
-                        t,
-                        |s: &mut KotoState| s.set_dictation_mode(DictationMode::PushToTalk),
-                    )),
-            ),
+            .child(segmented_pair(
+                SegmentOption {
+                    key: "mode-toggle",
+                    label: "Toggle",
+                    active: s.app_settings.dictation_mode == DictationMode::Toggle,
+                    amber: false,
+                    on_press: |s: &mut KotoState| s.set_dictation_mode(DictationMode::Toggle),
+                },
+                SegmentOption {
+                    key: "mode-ptt",
+                    label: "Push-to-Talk",
+                    active: s.app_settings.dictation_mode == DictationMode::PushToTalk,
+                    amber: false,
+                    on_press: |s: &mut KotoState| s.set_dictation_mode(DictationMode::PushToTalk),
+                },
+                t,
+            )),
     );
 
     let hotkey_card = surface_card(
@@ -139,7 +115,11 @@ pub fn render(s: &KotoState) -> El {
                     .font(TextStyle::new(13.5, 500.0))
                     .color(t.text_primary),
             )
-            .child(status_pill(s.app_settings.hotkey_display(), t.text_dim, t)),
+            .child(status_pill(
+                s.app_settings.hotkey_display(),
+                StatusTone::Neutral,
+                t,
+            )),
     );
 
     let theme_card = surface_card(
@@ -155,25 +135,23 @@ pub fn render(s: &KotoState) -> El {
                     .font(TextStyle::new(13.5, 500.0))
                     .color(t.text_primary),
             )
-            .child(
-                row()
-                    .center_y()
-                    .gap(6.0)
-                    .child(pill_button(
-                        "theme-dark",
-                        "Dark",
-                        t.dark,
-                        t,
-                        |s: &mut KotoState| s.set_dark_mode(true),
-                    ))
-                    .child(pill_button(
-                        "theme-light",
-                        "Light",
-                        !t.dark,
-                        t,
-                        |s: &mut KotoState| s.set_dark_mode(false),
-                    )),
-            ),
+            .child(segmented_pair(
+                SegmentOption {
+                    key: "theme-dark",
+                    label: "Dark",
+                    active: t.dark,
+                    amber: false,
+                    on_press: |s: &mut KotoState| s.set_dark_mode(true),
+                },
+                SegmentOption {
+                    key: "theme-light",
+                    label: "Light",
+                    active: !t.dark,
+                    amber: false,
+                    on_press: |s: &mut KotoState| s.set_dark_mode(false),
+                },
+                t,
+            )),
     );
 
     col()
