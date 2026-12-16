@@ -36,6 +36,10 @@ fn default_auto_paste() -> bool {
     true
 }
 
+fn default_close_to_tray() -> bool {
+    true
+}
+
 pub fn default_protected_processes() -> Vec<String> {
     DEFAULT_PROTECTED_PROCESSES
         .iter()
@@ -113,6 +117,10 @@ pub struct AppSettings {
     pub hotkey: String,
     #[serde(default = "default_auto_paste")]
     pub auto_paste: bool,
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,
+    #[serde(default)]
+    pub start_in_tray: bool,
     #[serde(default = "default_protected_processes")]
     pub protected_processes: Vec<String>,
 }
@@ -126,6 +134,8 @@ impl Default for AppSettings {
             dictation_mode: DictationMode::Toggle,
             hotkey: DEFAULT_HOTKEY.to_string(),
             auto_paste: default_auto_paste(),
+            close_to_tray: default_close_to_tray(),
+            start_in_tray: false,
             protected_processes: default_protected_processes(),
         }
     }
@@ -242,6 +252,8 @@ mod tests {
             dictation_mode: DictationMode::PushToTalk,
             hotkey: "ctrl+alt+space".to_string(),
             auto_paste: false,
+            close_to_tray: false,
+            start_in_tray: true,
             protected_processes: vec!["PathOfExileSteam.exe".to_string()],
         };
         let raw = serde_json::to_string(&cfg).unwrap();
@@ -256,6 +268,8 @@ mod tests {
         let legacy = r#"{"dark_mode":true,"start_chime":true,"stop_chime":true,"dictation_mode":"toggle","hotkey":"ctrl+alt+space"}"#;
         let parsed: AppSettings = serde_json::from_str(legacy).unwrap();
         assert!(parsed.auto_paste);
+        assert!(parsed.close_to_tray);
+        assert!(!parsed.start_in_tray);
         assert_eq!(parsed.protected_processes, default_protected_processes());
 
         let cleared = r#"{"protected_processes":[]}"#;

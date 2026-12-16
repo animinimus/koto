@@ -1,5 +1,8 @@
 mod asr;
 mod safety;
+mod tray;
+
+use std::sync::Arc;
 
 use koto_asr::{AsrController, AsrSettings, DownloadStatus, ModelId, TranscriptSnapshot};
 use koto_audio::{AudioEngine, AudioSnapshot, InputDeviceInfo, MicStatus};
@@ -11,6 +14,7 @@ use crate::dither::shader::FieldShaderUniforms;
 use crate::dither::{AcousticFieldState, AudioTelemetry, DitherConfig, SharedVisualState};
 use crate::settings_store::{AppSettings, DictationMode};
 use crate::theme::ThemeTokens;
+use crate::tray::TrayController;
 use crate::ui::pill::PillOverlayState;
 
 /// Active floating modal panel inside Koto's main window.
@@ -67,6 +71,7 @@ pub struct KotoState {
     pub running_processes: Vec<String>,
     pub last_process_scan_t: Option<f64>,
     pub live_process_scan: bool,
+    pub tray: Option<Arc<TrayController>>,
 }
 
 impl KotoState {
@@ -110,6 +115,7 @@ impl KotoState {
             running_processes: Vec::new(),
             last_process_scan_t: None,
             live_process_scan: false,
+            tray: None,
         }
     }
 
@@ -133,6 +139,7 @@ impl KotoState {
         }
         self.dictation.sync_pill_theme(self.theme);
         self.sync_uniforms();
+        self.sync_tray();
     }
 
     fn save_app_settings(&self) {
@@ -209,6 +216,7 @@ impl KotoState {
         }
         self.field.trigger_pulse(0.70);
         self.sync_uniforms();
+        self.sync_tray();
     }
 
     /// Cancels active dictation without copying or pasting any partial speech.
@@ -459,6 +467,8 @@ impl KotoState {
             || self.is_asr_busy()
         {
             16
+        } else if !self.window_visible {
+            250
         } else {
             62
         }

@@ -90,7 +90,7 @@ pub fn render(insets: ChromeInsets, theme: &ThemeTokens) -> El {
                 13.0,
                 theme.close_hover_bg,
                 theme,
-                |_, tx| tx.quit(),
+                |_, tx| tx.close_window(),
             ));
         bar = bar.child(controls);
     } else {
