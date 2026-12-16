@@ -8,6 +8,7 @@ mod dither;
 mod paste;
 mod settings_store;
 mod theme;
+mod tray;
 mod ui;
 
 use std::sync::Arc;
@@ -32,11 +33,13 @@ fn setup(s: &mut KotoState, waker: Waker) {
 }
 
 fn poll(s: &mut KotoState, t: f64, tx: &mut Tx) -> bool {
-    s.set_window_visible(tx.window_visible());
+    let was_visible = s.window_visible;
+    let visible = tx.window_visible();
+    s.set_window_visible(visible);
     s.step_frame(t);
     s.poll_dictation_finalize(tx);
     tx.wake_after_key(FIELD_WAKE, Duration::from_millis(s.next_frame_delay_ms()));
-    true
+    visible || was_visible
 }
 
 fn on_key(s: &mut KotoState, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -103,6 +106,16 @@ fn on_window_visibility(s: &mut KotoState, visible: bool, _: &mut Tx) {
     s.set_window_visible(visible);
 }
 
+fn on_window_close(s: &mut KotoState, tx: &mut Tx) {
+    s.window_focused = false;
+    s.set_window_visible(false);
+    s.release_space_push_to_talk_on_blur();
+    s.sync_tray();
+    if !s.app_settings.close_to_tray {
+        tx.quit();
+    }
+}
+
 fn on_global_dictation_shortcut(s: &mut KotoState, ev: GlobalShortcutEvent, _: &mut Tx) {
     match s.app_settings.dictation_mode {
         DictationMode::Toggle => {
@@ -150,20 +163,28 @@ fn main() {
         ..AppSpec::new("Koto", (960.0, 640.0), KotoState::new, ui::view)
     };
 
-    let initial_hotkey = AppSettings::load().validated_hotkey();
+    let initial_settings = AppSettings::load();
+    let initial_hotkey = initial_settings.validated_hotkey();
+    let has_scene = std::env::args().any(|arg| arg == "--scene");
 
     let mut app = App::new(spec)
         .titlebar(titlebar)
+        .keep_running()
         .srgb_blend(true)
         .prewarm_effects(true)
         .on_key_up_capture(on_key_up_capture)
         .on_focus(on_window_focus)
         .on_visibility(on_window_visibility)
+        .on_close(on_window_close)
         .global_shortcut_hold(&initial_hotkey, on_global_dictation_shortcut);
+
+    if initial_settings.start_in_tray && !has_scene && !rune::is_headless() {
+        app = app.windowless();
+    }
 
     let app_handle = app.handle();
     let end_handle = app_handle.clone();
-    let cancel_handle = app_handle;
+    let cancel_handle = app_handle.clone();
     let pill_overlay = app.overlay(
         ui::pill::configured_overlay(),
         ui::pill::PillOverlayState::with_actions(ui::pill::PillActions {
@@ -176,12 +197,29 @@ fn main() {
         }),
     );
 
+    let tray = if !rune::is_headless() {
+        Some(tray::TrayController::spawn(
+            app_handle,
+            initial_settings.hotkey_display(),
+        ))
+    } else {
+        None
+    };
+    let tray_for_state = tray.clone();
+
     app.init(move || {
         let mut state = KotoState::new();
         state.attach_pill_overlay(pill_overlay);
+        if let Some(tray) = tray_for_state {
+            state.attach_tray(tray);
+        }
         state
     })
     .run();
+
+    if let Some(tray) = tray {
+        tray.shutdown();
+    }
 }
 
 #[cfg(test)]
@@ -274,5 +312,48 @@ mod tests {
         rt.frame(2.0 / 60.0);
         assert!(!rt.state.shared.is_listening);
         assert!(!rt.state.dictation.has_pending());
+    }
+
+    #[test]
+    fn close_button_hides_to_tray_when_enabled_and_quits_when_disabled() {
+        let spec = AppSpec::new("Koto", (960.0, 640.0), KotoState::new, ui::view);
+        let mut rt_tray = App::new(spec)
+            .keep_running()
+            .on_close(on_window_close)
+            .headless_runtime((960.0, 640.0), Env::new(true, 1.0));
+        rt_tray.window_focus(true);
+        rt_tray.update(|s, _| {
+            s.set_window_visible(true);
+            s.set_close_to_tray(true);
+        });
+        rt_tray.frame(0.0);
+        let (cx, cy) = rt_tray.find("win-close").unwrap();
+        rt_tray.pointer_down(cx, cy);
+        rt_tray.pointer_up(cx, cy);
+        rt_tray.frame(1.0 / 60.0);
+        assert_eq!(rt_tray.shell_request, Some(rune::Shell::Close));
+
+        assert_eq!(rt_tray.request_close(), rune::CloseResponse::Close);
+        assert!(rt_tray.window_closed());
+        assert!(!rt_tray.quitted());
+        assert_ne!(rt_tray.shell_request, Some(rune::Shell::Quit));
+        assert!(!rt_tray.state.window_focused);
+        assert!(!rt_tray.state.window_visible);
+
+        let spec_quit = AppSpec::new("Koto", (960.0, 640.0), KotoState::new, ui::view);
+        let mut rt_quit = App::new(spec_quit)
+            .keep_running()
+            .on_close(on_window_close)
+            .headless_runtime((960.0, 640.0), Env::new(true, 1.0));
+        rt_quit.update(|s, _| s.set_close_to_tray(false));
+        rt_quit.frame(0.0);
+        let (qx, qy) = rt_quit.find("win-close").unwrap();
+        rt_quit.pointer_down(qx, qy);
+        rt_quit.pointer_up(qx, qy);
+        rt_quit.frame(1.0 / 60.0);
+        assert_eq!(rt_quit.shell_request, Some(rune::Shell::Close));
+
+        assert_eq!(rt_quit.request_close(), rune::CloseResponse::Close);
+        assert_eq!(rt_quit.shell_request, Some(rune::Shell::Quit));
     }
 }

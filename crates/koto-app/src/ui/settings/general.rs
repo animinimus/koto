@@ -37,7 +37,59 @@ pub fn render(s: &KotoState) -> El {
                     .font(TextStyle::new(13.5, 500.0))
                     .color(t.text_primary),
             )
-            .child(status_pill("Upcoming", t.accent_primary, t)),
+            .child(
+                row()
+                    .center_y()
+                    .gap(6.0)
+                    .child(pill_button(
+                        "tray-close-on",
+                        "On",
+                        s.app_settings.close_to_tray,
+                        t,
+                        |s: &mut KotoState| s.set_close_to_tray(true),
+                    ))
+                    .child(pill_button(
+                        "tray-close-off",
+                        "Off",
+                        !s.app_settings.close_to_tray,
+                        t,
+                        |s: &mut KotoState| s.set_close_to_tray(false),
+                    )),
+            ),
+    );
+
+    let start_in_tray_card = surface_card(
+        "general-start-tray-card",
+        t,
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(12.0)
+            .child(
+                text("Start in System Tray")
+                    .font(TextStyle::new(13.5, 500.0))
+                    .color(t.text_primary),
+            )
+            .child(
+                row()
+                    .center_y()
+                    .gap(6.0)
+                    .child(pill_button(
+                        "tray-start-on",
+                        "On",
+                        s.app_settings.start_in_tray,
+                        t,
+                        |s: &mut KotoState| s.set_start_in_tray(true),
+                    ))
+                    .child(pill_button(
+                        "tray-start-off",
+                        "Off",
+                        !s.app_settings.start_in_tray,
+                        t,
+                        |s: &mut KotoState| s.set_start_in_tray(false),
+                    )),
+            ),
     );
 
     let dictation_mode_card = surface_card(
@@ -130,6 +182,7 @@ pub fn render(s: &KotoState) -> El {
         .gap(12.0)
         .child(startup_card)
         .child(close_to_tray_card)
+        .child(start_in_tray_card)
         .child(dictation_mode_card)
         .child(hotkey_card)
         .child(theme_card)

@@ -143,6 +143,33 @@ mod tests {
         assert_eq!(rt.state.settings_tab, SettingsTab::General);
         assert!(rt.find("settings-general-tab").is_some());
         assert!(rt.find("general-tray-card").is_some());
+        assert!(rt.find("general-start-tray-card").is_some());
+
+        assert!(rt.state.app_settings.close_to_tray);
+        let (tc_off_x, tc_off_y) = rt.find("tray-close-off").unwrap();
+        rt.pointer_down(tc_off_x, tc_off_y);
+        rt.pointer_up(tc_off_x, tc_off_y);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.app_settings.close_to_tray);
+
+        let (tc_on_x, tc_on_y) = rt.find("tray-close-on").unwrap();
+        rt.pointer_down(tc_on_x, tc_on_y);
+        rt.pointer_up(tc_on_x, tc_on_y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.app_settings.close_to_tray);
+
+        assert!(!rt.state.app_settings.start_in_tray);
+        let (ts_on_x, ts_on_y) = rt.find("tray-start-on").unwrap();
+        rt.pointer_down(ts_on_x, ts_on_y);
+        rt.pointer_up(ts_on_x, ts_on_y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.app_settings.start_in_tray);
+
+        let (ts_off_x, ts_off_y) = rt.find("tray-start-off").unwrap();
+        rt.pointer_down(ts_off_x, ts_off_y);
+        rt.pointer_up(ts_off_x, ts_off_y);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.app_settings.start_in_tray);
 
         let (ptt_x, ptt_y) = rt.find("mode-ptt").unwrap();
         rt.pointer_down(ptt_x, ptt_y);
