@@ -13,6 +13,7 @@ struct TraySnapshot {
 struct TrayInner {
     tray: Option<Tray>,
     last: TraySnapshot,
+    icon_listening: Option<bool>,
 }
 
 /// Manages Koto's native system tray / menu bar icon, tooltip, and context menu.
@@ -22,7 +23,8 @@ pub struct TrayController {
 
 impl TrayController {
     /// Registers the native system tray icon and dispatches menu/click events back into `KotoState`.
-    pub fn spawn(app: AppHandle<KotoState>, initial_hotkey: String) -> Arc<Self> {
+    /// Returns `None` if the platform system tray could not be created.
+    pub fn spawn(app: AppHandle<KotoState>, initial_hotkey: String) -> Option<Arc<Self>> {
         let initial = TraySnapshot {
             listening: false,
             hotkey_display: initial_hotkey,
@@ -31,6 +33,7 @@ impl TrayController {
             inner: Mutex::new(TrayInner {
                 tray: None,
                 last: initial.clone(),
+                icon_listening: Some(false),
             }),
         });
 
@@ -72,13 +75,27 @@ impl TrayController {
                 if let Ok(mut guard) = controller.inner.lock() {
                     guard.tray = Some(tray);
                 }
+                Some(controller)
             }
             Err(err) => {
                 eprintln!("koto: system tray unavailable: {err}");
+                None
             }
         }
+    }
 
-        controller
+    #[cfg(test)]
+    pub fn dummy_for_test() -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(TrayInner {
+                tray: None,
+                last: TraySnapshot {
+                    listening: false,
+                    hotkey_display: String::new(),
+                },
+                icon_listening: Some(false),
+            }),
+        })
     }
 
     /// Updates the tray icon, tooltip, and menu whenever listening state or shortcut changes.
@@ -86,31 +103,49 @@ impl TrayController {
         let Ok(mut guard) = self.inner.lock() else {
             return;
         };
-        if guard.last.listening == listening && guard.last.hotkey_display == hotkey_display {
+        let TrayInner {
+            tray,
+            last,
+            icon_listening,
+        } = &mut *guard;
+        let state_changed = last.listening != listening || last.hotkey_display != hotkey_display;
+        let icon_needs_sync = *icon_listening != Some(listening);
+        if !state_changed && !icon_needs_sync {
             return;
         }
-        let prev_listening = guard.last.listening;
-        guard.last.listening = listening;
-        guard.last.hotkey_display.clear();
-        guard.last.hotkey_display.push_str(hotkey_display);
+        let prev_listening = last.listening;
+        last.listening = listening;
+        last.hotkey_display.clear();
+        last.hotkey_display.push_str(hotkey_display);
 
-        let Some(tray) = guard.tray.as_ref() else {
+        let Some(tray) = tray.as_ref() else {
             return;
         };
-        if prev_listening != listening {
-            if let Err(err) = tray.set_icon(build_tray_icon(listening)) {
-                eprintln!("koto: failed to update tray icon: {err}");
+        if icon_needs_sync {
+            match tray.set_icon(build_tray_icon(listening)) {
+                Ok(()) => *icon_listening = Some(listening),
+                Err(err) => {
+                    *icon_listening = None;
+                    eprintln!("koto: failed to update tray icon: {err}");
+                }
             }
+        }
+        if prev_listening != listening {
             tray.set_menu(build_tray_menu(listening));
         }
-        tray.set_tooltip(tray_tooltip(listening, hotkey_display));
+        if state_changed {
+            tray.set_tooltip(tray_tooltip(listening, hotkey_display));
+        }
     }
 
-    /// Explicitly tears down the native tray handle when the event loop exits.
+    /// Explicitly tears down the native tray handle after releasing `inner` to avoid callback deadlocks.
     pub fn shutdown(&self) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.tray = None;
-        }
+        let tray = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.tray.take());
+        drop(tray);
     }
 }
 
