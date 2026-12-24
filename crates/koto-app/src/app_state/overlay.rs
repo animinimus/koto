@@ -46,12 +46,17 @@ impl KotoState {
     pub(super) fn step_transcript_overlay(&mut self) {
         self.poll_transcript_linger();
         if self.dictation.transcript_visible {
-            let text = self
-                .dictation
-                .current_transcript_text(&self.asr_snap.interim_text);
+            let (committed, interim) = self.dictation.current_transcript_parts(
+                &self.asr_snap.interim_text,
+                self.asr_snap.interim_session_id,
+            );
             let phase = self.field.mini_wave_params().3;
-            self.dictation
-                .sync_transcript_live(text, self.shared.is_listening, phase);
+            self.dictation.sync_transcript_live(
+                committed,
+                interim,
+                self.shared.is_listening,
+                phase,
+            );
         }
     }
 

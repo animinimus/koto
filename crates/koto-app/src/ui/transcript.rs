@@ -49,6 +49,7 @@ pub struct TranscriptOverlayState {
     pub last_pos: Option<[i32; 2]>,
     pub phase: f32,
     pub words: Vec<TimedWord>,
+    pub committed_word_count: usize,
     pub next_seed: u32,
     pub text_signature: String,
     pub resize_active: bool,
@@ -73,6 +74,7 @@ impl Default for TranscriptOverlayState {
             last_pos: None,
             phase: 0.0,
             words: Vec::new(),
+            committed_word_count: 0,
             next_seed: 0,
             text_signature: String::new(),
             resize_active: false,
@@ -107,6 +109,7 @@ impl TranscriptOverlayState {
 
     pub fn reset_words(&mut self) {
         self.words.clear();
+        self.committed_word_count = 0;
         self.text_signature.clear();
         if let Ok(mut m) = self.scroll_metrics.lock() {
             *m = (0.0, 0.0, 0.0);
@@ -114,14 +117,23 @@ impl TranscriptOverlayState {
         self.scroll_rev.bump();
     }
 
-    pub fn sync_text(&mut self, full_text: &str, phase: f32) {
+    pub fn sync_text(&mut self, committed_text: &str, interim_text: &str, phase: f32) {
         self.phase = phase;
+        let committed_trimmed = committed_text.trim();
+        let interim_trimmed = interim_text.trim();
+        let full_text = match (committed_trimmed.is_empty(), interim_trimmed.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => committed_trimmed.to_string(),
+            (true, false) => interim_trimmed.to_string(),
+            (false, false) => format!("{committed_trimmed} {interim_trimmed}"),
+        };
+        let committed_count = committed_trimmed.split_whitespace().count();
+        self.committed_word_count = committed_count;
         if self.text_signature != full_text {
-            self.text_signature.clear();
-            self.text_signature.push_str(full_text);
+            self.text_signature = full_text;
             transcript_motion::reconcile_words(
                 &mut self.words,
-                full_text,
+                &self.text_signature,
                 phase,
                 &mut self.next_seed,
             );
@@ -298,18 +310,24 @@ fn render_words(s: &TranscriptOverlayState) -> El {
         .flex_wrap()
         .gap(4.5);
 
-    for word in &s.words {
+    for (idx, word) in s.words.iter().enumerate() {
+        let is_committed = idx < s.committed_word_count;
+        let word_color = if is_committed {
+            t.text_primary
+        } else {
+            t.text_primary.alpha(0.76)
+        };
         let anim = word_anim(s.phase - word.appeared_at);
         if anim.settled {
             flow = flow.child(
                 text(&word.text)
                     .font(TextStyle::new(15.0, 450.0).lh(23.0))
-                    .color(t.text_primary),
+                    .color(word_color),
             );
         } else {
             let mut label = text(&word.text)
                 .font(TextStyle::new(15.0, 450.0).lh(23.0))
-                .color(t.text_primary)
+                .color(word_color)
                 .opacity(anim.opacity)
                 .offset(0.0, anim.offset_y);
             if anim.blur_sigma > 0.12 {
@@ -466,7 +484,7 @@ mod tests {
 
         rt.update(|s, _| {
             s.is_listening = true;
-            s.sync_text("hello softly", 0.1);
+            s.sync_text("hello", "softly", 0.1);
         });
         rt.frame(2.0 / 60.0);
         assert!(rt.find("transcript-placeholder").is_none());
