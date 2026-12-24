@@ -1,0 +1,208 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Check Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      should_release: ${{ steps.meta.outputs.should_release }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read workspace version & check tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 - <<'PY'
+          import tomllib
+          with open("Cargo.toml", "rb") as f:
+              data = tomllib.load(f)
+          print(data["workspace"]["package"]["version"])
+          PY
+          )
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid workspace version: $VERSION" >&2
+            exit 1
+          fi
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Tag ${TAG} already exists; skipping release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [[ "$status" -ne 2 ]]; then
+              echo "Failed to query remote tags (exit code ${status})." >&2
+              exit "$status"
+            fi
+            echo "Tag ${TAG} not found; proceeding with release."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build (${{ matrix.asset_suffix }})
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset_suffix: windows-x86_64
+          - os: macos-latest
+            asset_suffix: macos-arm64
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      ASSET_SUFFIX: ${{ matrix.asset_suffix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --locked -p koto-app
+
+      - name: Package Windows bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = "dist/koto"
+          $zipName = "koto-v$env:VERSION-$env:ASSET_SUFFIX.zip"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+
+          Copy-Item -LiteralPath "target/release/koto-app.exe" -Destination "$stage/koto-app.exe" -Force
+
+          # ort-sys symlinks runtime DLLs (like DirectML.dll) into target/release;
+          # dereference symlinks so the release archive works standalone.
+          Get-ChildItem -Path "target/release" -Filter "*.dll" -File | ForEach-Object {
+            $source = $_.FullName
+            if ($_.LinkType -eq 'SymbolicLink' -or $_.LinkType -eq 'Junction') {
+              $resolved = $_.ResolveLinkTarget($true)
+              if (-not $resolved) {
+                throw "Broken symlink: $($_.FullName)"
+              }
+              $source = $resolved.FullName
+            }
+            Copy-Item -LiteralPath $source -Destination (Join-Path $stage $_.Name) -Force
+          }
+
+          $dml = Join-Path $stage "DirectML.dll"
+          if (-not (Test-Path $dml) -or (Get-Item $dml).Length -eq 0) {
+            throw "Expected non-empty DirectML.dll in $stage"
+          }
+
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$zipName" -Force
+          echo "ZIP_PATH=dist/$zipName" >> $env:GITHUB_ENV
+
+      - name: Package macOS app bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          APP="dist/Koto.app"
+          ZIP_NAME="koto-v${VERSION}-${ASSET_SUFFIX}.zip"
+          mkdir -p "${APP}/Contents/MacOS"
+
+          cp "target/release/koto-app" "${APP}/Contents/MacOS/koto-app"
+          chmod +x "${APP}/Contents/MacOS/koto-app"
+
+          dylibs=(target/release/*.dylib)
+          if [[ ${#dylibs[@]} -gt 0 ]]; then
+            mkdir -p "${APP}/Contents/Frameworks"
+            for lib in "${dylibs[@]}"; do
+              cp -L "$lib" "${APP}/Contents/Frameworks/"
+            done
+          fi
+
+          cat > "${APP}/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>Koto</string>
+            <key>CFBundleDisplayName</key>
+            <string>Koto</string>
+            <key>CFBundleIdentifier</key>
+            <string>io.github.animinimus.koto</string>
+            <key>CFBundleExecutable</key>
+            <string>koto-app</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VERSION}</string>
+            <key>CFBundleVersion</key>
+            <string>${VERSION}</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>13.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+            <key>NSMicrophoneUsageDescription</key>
+            <string>Koto needs access to your microphone for local voice dictation.</string>
+          </dict>
+          </plist>
+          EOF
+
+          # Ad-hoc sign so Apple Silicon doesn't reject the bundle as damaged.
+          codesign --force --deep --sign - "${APP}"
+          codesign --verify --deep --strict "${APP}"
+
+          ditto -c -k --keepParent "${APP}" "dist/${ZIP_NAME}"
+          echo "ZIP_PATH=dist/${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: koto-${{ matrix.asset_suffix }}
+          path: ${{ env.ZIP_PATH }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.prepare.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Koto v${{ needs.prepare.outputs.version }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: artifacts/*
+          body: |
+            ### Downloads
+            - **Windows (x86_64):** extract `koto-v${{ needs.prepare.outputs.version }}-windows-x86_64.zip` and run `koto-app.exe` (keep `DirectML.dll` beside it).
+            - **macOS (Apple Silicon / arm64):** extract `koto-v${{ needs.prepare.outputs.version }}-macos-arm64.zip` and move `Koto.app` to Applications. Builds are currently ad-hoc signed (not notarized), so on first launch run `xattr -cr /Applications/Koto.app` or allow it in System Settings → Privacy & Security.
+            - **macOS (Intel / x86_64):** not yet included because `ort` (`2.0.0-rc.15`) doesn't publish prebuilt `x86_64-apple-darwin` binaries.
