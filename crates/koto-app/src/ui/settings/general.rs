@@ -20,7 +20,7 @@ pub fn render(s: &KotoState) -> El {
             .gap(12.0)
             .child(
                 text("Launch at Startup")
-                    .font(TextStyle::new(13.5, 500.0))
+                    .font(TextStyle::new(13.5, 500.0).lh(18.0))
                     .color(t.text_primary),
             )
             .child(status_pill("Upcoming", StatusTone::Neutral, t)),
@@ -36,7 +36,7 @@ pub fn render(s: &KotoState) -> El {
             .gap(12.0)
             .child(
                 text("Close to System Tray")
-                    .font(TextStyle::new(13.5, 500.0))
+                    .font(TextStyle::new(13.5, 500.0).lh(18.0))
                     .color(t.text_primary),
             )
             .child(toggle_switch(
@@ -58,7 +58,7 @@ pub fn render(s: &KotoState) -> El {
             .gap(12.0)
             .child(
                 text("Start in System Tray")
-                    .font(TextStyle::new(13.5, 500.0))
+                    .font(TextStyle::new(13.5, 500.0).lh(18.0))
                     .color(t.text_primary),
             )
             .child(toggle_switch(
@@ -80,7 +80,7 @@ pub fn render(s: &KotoState) -> El {
             .gap(12.0)
             .child(
                 text("Dictation Mode")
-                    .font(TextStyle::new(13.5, 500.0))
+                    .font(TextStyle::new(13.5, 500.0).lh(18.0))
                     .color(t.text_primary),
             )
             .child(segmented_pair(
@@ -112,7 +112,7 @@ pub fn render(s: &KotoState) -> El {
             .gap(12.0)
             .child(
                 text("Global Dictation Shortcut")
-                    .font(TextStyle::new(13.5, 500.0))
+                    .font(TextStyle::new(13.5, 500.0).lh(18.0))
                     .color(t.text_primary),
             )
             .child(status_pill(
@@ -132,7 +132,7 @@ pub fn render(s: &KotoState) -> El {
             .gap(12.0)
             .child(
                 text("Appearance")
-                    .font(TextStyle::new(13.5, 500.0))
+                    .font(TextStyle::new(13.5, 500.0).lh(18.0))
                     .color(t.text_primary),
             )
             .child(segmented_pair(

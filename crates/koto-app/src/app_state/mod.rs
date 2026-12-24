@@ -1,4 +1,5 @@
 mod asr;
+mod overlay;
 mod safety;
 mod tray;
 
@@ -140,6 +141,7 @@ impl KotoState {
             self.chimes = Some(ChimeBank::open());
         }
         self.dictation.sync_pill_theme(self.theme);
+        self.sync_transcript_preferences();
         self.sync_uniforms();
         self.sync_tray();
     }
@@ -196,11 +198,14 @@ impl KotoState {
             let sid = self.asr.as_ref().map_or(0, |a| a.begin_session());
             self.dictation
                 .begin(sid, self.asr.is_some(), &self.asr_snap);
-            self.dictation.show_pill(
-                self.theme,
-                self.field.mini_wave_params(),
-                self.scaled_telemetry_bands(),
-            );
+            if self.app_settings.show_pill {
+                self.dictation.show_pill(
+                    self.theme,
+                    self.effective_auto_paste(),
+                    self.field.mini_wave_params(),
+                    self.scaled_wave_peak(),
+                );
+            }
         } else {
             if let Some(sid) = self.dictation.request_finalize(&self.asr_snap)
                 && let Some(asr) = &self.asr
@@ -209,6 +214,7 @@ impl KotoState {
             }
             self.dictation.hide_pill();
         }
+        self.on_listening_changed_transcript(listening);
         if let Some(chimes) = &self.chimes {
             if listening && self.app_settings.start_chime {
                 chimes.play_start();
@@ -224,6 +230,7 @@ impl KotoState {
     /// Cancels active dictation without copying or pasting any partial speech.
     pub fn cancel_dictation(&mut self) {
         self.dictation.cancel();
+        self.dictation.hide_transcript();
         if let Some(audio) = &self.audio {
             audio.cancel_and_discard();
         }
@@ -406,19 +413,16 @@ impl KotoState {
             ThemeTokens::light()
         };
         self.dictation.sync_pill_theme(self.theme);
+        self.sync_transcript_preferences();
         self.sync_uniforms();
         self.save_app_settings();
     }
 
-    fn scaled_telemetry_bands(&self) -> [f32; 4] {
-        let sens = self.shared.config.sensitivity;
-        let b = self.audio_snap.telemetry.bands;
-        [
-            (b[0] * sens).clamp(0.0, 1.0),
-            (b[1] * sens).clamp(0.0, 1.0),
-            (b[2] * sens).clamp(0.0, 1.0),
-            (b[3] * sens).clamp(0.0, 1.0),
-        ]
+    pub(super) fn scaled_wave_peak(&self) -> f32 {
+        let sens = self.shared.config.sensitivity.clamp(0.5, 2.0);
+        let t = &self.audio_snap.telemetry;
+        // Keep close-mic speech vivid and responsive while preserving headroom for loud bursts.
+        (t.rms.max(t.envelope * 0.45) * sens * 1.15).clamp(0.0, 1.0)
     }
 
     /// Advances physics using live microphone telemetry and pushes updated shader uniforms.
@@ -451,10 +455,14 @@ impl KotoState {
 
         self.field.step(dt, telemetry, &self.shared.config);
         self.maybe_poll_protected_processes(t);
-        if self.shared.is_listening {
-            self.dictation
-                .sync_pill_live(self.field.mini_wave_params(), self.scaled_telemetry_bands());
+        if self.shared.is_listening && self.app_settings.show_pill {
+            self.dictation.sync_pill_live(
+                self.effective_auto_paste(),
+                self.field.mini_wave_params(),
+                self.scaled_wave_peak(),
+            );
         }
+        self.step_transcript_overlay();
         self.sync_uniforms();
     }
 
@@ -462,6 +470,7 @@ impl KotoState {
     pub fn next_frame_delay_ms(&self) -> u64 {
         if self.shared.is_listening
             || self.dictation.has_pending()
+            || self.dictation.transcript_visible
             || crate::paste::is_paste_in_flight()
             || self.last_envelope > 0.015
             || self.dragging_canvas

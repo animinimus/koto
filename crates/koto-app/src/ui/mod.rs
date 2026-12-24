@@ -2,12 +2,39 @@ pub mod dock;
 pub mod floating_panel;
 pub mod history;
 pub mod pill;
+pub mod pill_bayer;
 pub mod settings;
 pub mod titlebar;
+pub mod transcript;
+pub mod transcript_chrome;
+pub mod transcript_motion;
 
-use rune::{Cursor, Cx, Drag, El, Phase, Tx, col, el};
+use rune::{Cursor, Cx, Drag, El, HelpLook, Phase, Side, TextStyle, Tx, col, el};
 
 use crate::app_state::{ActivePanel, KotoState};
+use crate::theme::{ThemeTokens, srgb_hex};
+
+fn app_help_look(t: &ThemeTokens) -> HelpLook {
+    let fill = if t.dark {
+        srgb_hex(0x18181D, 0.96)
+    } else {
+        srgb_hex(0xFAFAFC, 0.98)
+    };
+    HelpLook::system(t.dark)
+        .fill(fill)
+        .ink(t.text_primary)
+        .ring(1.0, t.border_strong)
+        .radius(7.0)
+        .padding(8.0, 5.0)
+        .font(TextStyle::new(11.5, 450.0).lh(15.0))
+        .max_width(Some(280.0))
+        .gap(6.0)
+        .margin(6.0)
+        .side(Side::Top)
+        .delay(0.32)
+        .skip_delay(0.25)
+        .fade(0.12, 0.08, 0.96)
+}
 
 fn handle_canvas_drag(s: &mut KotoState, d: &mut Drag, tx: &mut Tx) {
     s.field.set_canvas_size(d.w, d.h);
@@ -34,6 +61,7 @@ pub fn view(s: &KotoState, cx: &mut Cx<KotoState>) -> El {
     cx.press_cursor(Cursor::Pointer);
     cx.web_focus();
     let t = &s.theme;
+    cx.help_look(app_help_look(t));
     let win_size = cx.window_size();
 
     let dither_field = el()

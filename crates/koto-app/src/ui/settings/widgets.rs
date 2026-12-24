@@ -138,9 +138,11 @@ pub fn surface_card(key: &'static str, theme: &ThemeTokens, child: El) -> El {
     col()
         .key(key)
         .w_full()
+        .min_h(48.0)
         .px(13.0)
-        .py(11.0)
+        .py(9.0)
         .radius(10.0)
+        .justify_center()
         .fill(theme.bg_surface)
         .border(1.0, theme.border_subtle)
         .child(child)
@@ -178,13 +180,17 @@ pub fn status_pill(label: impl Into<String>, tone: StatusTone, theme: &ThemeToke
     };
 
     row()
-        .px(9.0)
-        .py(4.0)
+        .h(24.0)
+        .px(10.0)
         .radius(7.0)
         .fill(fill)
         .border(1.0, border)
-        .center_y()
-        .child(text(label).font(TextStyle::new(11.5, 500.0)).color(fg))
+        .center()
+        .child(
+            text(label)
+                .font(TextStyle::new(11.5, 500.0).lh(14.0))
+                .color(fg),
+        )
 }
 
 /// Capsule toggle switch with a white thumb for boolean settings.
@@ -218,7 +224,7 @@ pub fn toggle_switch(
         .checked(active)
         .focusable(true)
         .size(38.0, 22.0)
-        .padding(3.0)
+        .padding(2.0)
         .radius(11.0)
         .fill(track_fill)
         .border(1.0, track_border)
@@ -273,8 +279,8 @@ where
             .label(opt.label)
             .checked(opt.active)
             .focusable(true)
+            .h(24.0)
             .px(10.0)
-            .py(4.0)
             .radius(6.0)
             .fill(fill)
             .border(1.0, border)
@@ -284,7 +290,7 @@ where
             .on_press(opt.on_press)
             .child(
                 text(opt.label)
-                    .font(TextStyle::new(12.0, if opt.active { 500.0 } else { 450.0 }))
+                    .font(TextStyle::new(12.0, if opt.active { 500.0 } else { 450.0 }).lh(14.0))
                     .color(fg),
             )
     }
@@ -300,15 +306,21 @@ where
         .child(segment(right, theme))
 }
 
-/// Compact info icon (`ⓘ`) showing a hover tooltip when a setting name needs context.
+/// Compact hover-only info icon (`ⓘ`) showing a tooltip when a setting name needs context.
 pub fn info_badge(key: &'static str, tooltip: &'static str, theme: &ThemeTokens) -> El {
     el().key(key)
-        .size(18.0, 18.0)
-        .radius(9.0)
+        .size(20.0, 20.0)
+        .radius(10.0)
         .center()
-        .help(tooltip)
         .hover(theme.bg_surface_hover)
-        .child(icon(&INFORMATION_CIRCLE, 13.0).color(theme.text_dim))
+        .help(tooltip)
+        .help_above()
+        .help_delay(0.18)
+        .child(
+            icon(&INFORMATION_CIRCLE, 16.0)
+                .key(format!("{key}-icon"))
+                .color(theme.text_muted),
+        )
 }
 
 fn styled_chip(key: impl Into<String>, label: &str, active: bool, theme: &ThemeTokens) -> El {

@@ -88,5 +88,17 @@ pub static SLIDERS_HORIZONTAL: Icon = Icon {
 pub static INFORMATION_CIRCLE: Icon = Icon {
     name: "information-circle",
     view: 24.0,
-    body: r#"<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4.5m0-3.5h.01"/></g>"#,
+    body: r#"<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.85"><circle cx="12" cy="12" r="9.5"/><path d="M12 11.2v5.3"/></g><circle cx="12" cy="7.6" r="1.25" fill="currentColor"/>"#,
+};
+
+pub static LOCK_01: Icon = Icon {
+    name: "lock-01",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><rect x="4.5" y="10.5" width="15" height="10.5" rx="3"/><path d="M8 10.5V7a4 4 0 0 1 8 0v3.5"/></g>"#,
+};
+
+pub static LOCK_OPEN: Icon = Icon {
+    name: "lock-open",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><rect x="4.5" y="10.5" width="15" height="10.5" rx="3"/><path d="M8 10.5V7a4 4 0 0 1 7.6-1.7"/></g>"#,
 };

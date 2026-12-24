@@ -193,6 +193,29 @@ fn main() {
         }),
     );
 
+    let move_handle = app_handle.clone();
+    let resize_handle = app_handle.clone();
+    let transcript_overlay = app.overlay(
+        ui::transcript::configured_overlay(
+            initial_settings.transcript_locked,
+            initial_settings.transcript_pos,
+            initial_settings.transcript_size,
+        ),
+        ui::transcript::TranscriptOverlayState::with_actions(
+            initial_settings.transcript_locked,
+            initial_settings.transcript_size,
+            initial_settings.transcript_pos,
+            ui::transcript::TranscriptActions {
+                on_move: Arc::new(move |pos| {
+                    move_handle.update(move |s, _| s.on_transcript_moved(pos));
+                }),
+                on_resize: Arc::new(move |pos, size, commit| {
+                    resize_handle.update(move |s, _| s.on_transcript_resized(pos, size, commit));
+                }),
+            },
+        ),
+    );
+
     let tray = if !rune::is_headless() {
         tray::TrayController::spawn(app_handle, initial_settings.hotkey_display())
     } else {
@@ -208,6 +231,7 @@ fn main() {
     app.init(move || {
         let mut state = KotoState::new();
         state.attach_pill_overlay(pill_overlay);
+        state.attach_transcript_overlay(transcript_overlay);
         if let Some(tray) = tray_for_state {
             state.attach_tray(tray);
         }
