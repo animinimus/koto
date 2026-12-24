@@ -68,6 +68,7 @@ fn reload_engine_for_settings(shared: &SharedAsr, engine: &mut Option<LoadedEngi
         shared.update_transcript(|t| {
             t.engine_state = next_state;
             t.interim_text.clear();
+            t.interim_session_id = 0;
         });
         return;
     }
@@ -157,6 +158,7 @@ fn commit_utterance(
     shared.update_transcript(|t| {
         t.is_speaking = still_speaking;
         t.interim_text.clear();
+        t.interim_session_id = 0;
         t.vad_probability = vad_prob;
         if !final_text.is_empty() {
             t.committed.push(UtteranceRecord {
@@ -273,6 +275,7 @@ pub(crate) fn run_asr_worker(
                     }
                     shared.update_transcript(|t| {
                         t.interim_text.clear();
+                        t.interim_session_id = 0;
                         t.is_speaking = false;
                     });
                 }
@@ -356,6 +359,7 @@ fn process_vad_events(
                     t.is_speaking = true;
                     if let Some(text) = interim {
                         t.interim_text = text;
+                        t.interim_session_id = utterance.active_session_id;
                     }
                     t.vad_probability = vad.last_probability();
                 });
@@ -370,6 +374,7 @@ fn process_vad_events(
                                     Ok(Some(interim)) => {
                                         shared.update_transcript(|t| {
                                             t.interim_text = interim;
+                                            t.interim_session_id = utterance.active_session_id;
                                             t.vad_probability = vad.last_probability();
                                         });
                                     }
@@ -392,6 +397,7 @@ fn process_vad_events(
                         {
                             shared.update_transcript(|t| {
                                 t.interim_text = preview;
+                                t.interim_session_id = utterance.active_session_id;
                                 t.vad_probability = vad.last_probability();
                             });
                         }

@@ -35,6 +35,8 @@ pub enum EngineLoadState {
 #[derive(Debug, Clone)]
 pub struct TranscriptSnapshot {
     pub interim_text: String,
+    /// Session ID that produced `interim_text` (`0` when empty or unassigned).
+    pub interim_session_id: u64,
     pub committed: Vec<UtteranceRecord>,
     pub is_speaking: bool,
     pub vad_probability: f32,
@@ -48,6 +50,7 @@ impl Default for TranscriptSnapshot {
     fn default() -> Self {
         Self {
             interim_text: String::new(),
+            interim_session_id: 0,
             committed: Vec::new(),
             is_speaking: false,
             vad_probability: 0.0,

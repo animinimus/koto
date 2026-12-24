@@ -40,6 +40,39 @@ fn default_close_to_tray() -> bool {
     true
 }
 
+fn default_show_pill() -> bool {
+    true
+}
+
+fn default_show_transcript() -> bool {
+    true
+}
+
+fn default_transcript_locked() -> bool {
+    true
+}
+
+pub const DEFAULT_TRANSCRIPT_LINGER_SECS: u32 = 3;
+pub const MAX_TRANSCRIPT_LINGER_SECS: u32 = 15;
+pub const DEFAULT_TRANSCRIPT_SIZE: [u32; 2] = [280, 400];
+pub const MIN_TRANSCRIPT_SIZE: [u32; 2] = [200, 180];
+pub const MAX_TRANSCRIPT_SIZE: [u32; 2] = [640, 860];
+
+fn default_transcript_linger_secs() -> u32 {
+    DEFAULT_TRANSCRIPT_LINGER_SECS
+}
+
+fn default_transcript_size() -> [u32; 2] {
+    DEFAULT_TRANSCRIPT_SIZE
+}
+
+pub fn clamp_transcript_size(size: [u32; 2]) -> [u32; 2] {
+    [
+        size[0].clamp(MIN_TRANSCRIPT_SIZE[0], MAX_TRANSCRIPT_SIZE[0]),
+        size[1].clamp(MIN_TRANSCRIPT_SIZE[1], MAX_TRANSCRIPT_SIZE[1]),
+    ]
+}
+
 pub fn default_protected_processes() -> Vec<String> {
     DEFAULT_PROTECTED_PROCESSES
         .iter()
@@ -121,6 +154,18 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     #[serde(default)]
     pub start_in_tray: bool,
+    #[serde(default = "default_show_pill")]
+    pub show_pill: bool,
+    #[serde(default = "default_show_transcript")]
+    pub show_transcript: bool,
+    #[serde(default = "default_transcript_locked")]
+    pub transcript_locked: bool,
+    #[serde(default = "default_transcript_linger_secs")]
+    pub transcript_linger_secs: u32,
+    #[serde(default)]
+    pub transcript_pos: Option<[i32; 2]>,
+    #[serde(default = "default_transcript_size")]
+    pub transcript_size: [u32; 2],
     #[serde(default = "default_protected_processes")]
     pub protected_processes: Vec<String>,
 }
@@ -136,6 +181,12 @@ impl Default for AppSettings {
             auto_paste: default_auto_paste(),
             close_to_tray: default_close_to_tray(),
             start_in_tray: false,
+            show_pill: default_show_pill(),
+            show_transcript: default_show_transcript(),
+            transcript_locked: default_transcript_locked(),
+            transcript_linger_secs: default_transcript_linger_secs(),
+            transcript_pos: None,
+            transcript_size: default_transcript_size(),
             protected_processes: default_protected_processes(),
         }
     }
@@ -179,6 +230,10 @@ impl AppSettings {
         };
         let mut loaded: Self = serde_json::from_str(&raw).unwrap_or_default();
         loaded.hotkey = loaded.validated_hotkey();
+        loaded.transcript_linger_secs = loaded
+            .transcript_linger_secs
+            .min(MAX_TRANSCRIPT_LINGER_SECS);
+        loaded.transcript_size = clamp_transcript_size(loaded.transcript_size);
         sanitize_process_list(&mut loaded.protected_processes);
         loaded
     }
@@ -254,6 +309,12 @@ mod tests {
             auto_paste: false,
             close_to_tray: false,
             start_in_tray: true,
+            show_pill: false,
+            show_transcript: false,
+            transcript_locked: false,
+            transcript_linger_secs: 5,
+            transcript_pos: Some([1440, 220]),
+            transcript_size: [300, 460],
             protected_processes: vec!["PathOfExileSteam.exe".to_string()],
         };
         let raw = serde_json::to_string(&cfg).unwrap();
@@ -270,6 +331,15 @@ mod tests {
         assert!(parsed.auto_paste);
         assert!(parsed.close_to_tray);
         assert!(!parsed.start_in_tray);
+        assert!(parsed.show_pill);
+        assert!(parsed.show_transcript);
+        assert!(parsed.transcript_locked);
+        assert_eq!(
+            parsed.transcript_linger_secs,
+            DEFAULT_TRANSCRIPT_LINGER_SECS
+        );
+        assert_eq!(parsed.transcript_pos, None);
+        assert_eq!(parsed.transcript_size, DEFAULT_TRANSCRIPT_SIZE);
         assert_eq!(parsed.protected_processes, default_protected_processes());
 
         let cleared = r#"{"protected_processes":[]}"#;

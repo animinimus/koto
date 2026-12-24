@@ -6,9 +6,23 @@ use rune::OverlayHandle;
 
 use crate::theme::ThemeTokens;
 use crate::ui::pill::PillOverlayState;
+use crate::ui::transcript::{TranscriptOverlayState, placement_for};
+use rune::OverlayInput;
 
 const FINALIZE_SLOW_NOTICE_AFTER: Duration = Duration::from_millis(2500);
 const MAX_HISTORY_ENTRIES: usize = 30;
+
+/// Parameters passed when revealing the Live Active Transcript overlay.
+#[derive(Debug, Clone, Copy)]
+pub struct ShowTranscriptArgs {
+    pub theme: ThemeTokens,
+    pub locked: bool,
+    pub pos: Option<[i32; 2]>,
+    pub size: [u32; 2],
+    pub is_listening: bool,
+    pub reset_words: bool,
+    pub phase: f32,
+}
 
 /// Completed dictation entry stored for History display and quick re-copying.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +71,11 @@ pub struct DictationSession {
     pub recent_entries: Vec<DictationEntry>,
     pub last_status_notice: Option<String>,
     pub pill_overlay: Option<OverlayHandle<PillOverlayState>>,
+    pub transcript_overlay: Option<OverlayHandle<TranscriptOverlayState>>,
+    pub transcript_linger_until: Option<Instant>,
+    pub transcript_visible: bool,
+    pub displayed_session_id: Option<u64>,
+    pub last_session_chunks: Vec<String>,
 }
 
 impl DictationSession {
@@ -64,23 +83,179 @@ impl DictationSession {
         self.pill_overlay = Some(handle);
     }
 
+    pub fn attach_transcript(&mut self, handle: OverlayHandle<TranscriptOverlayState>) {
+        self.transcript_overlay = Some(handle);
+    }
+
     pub fn sync_pill_theme(&self, theme: ThemeTokens) {
         if let Some(pill) = &self.pill_overlay {
             pill.update(move |p, _| p.theme = theme);
         }
+        if let Some(tr) = &self.transcript_overlay {
+            tr.update(move |s, _| s.theme = theme);
+        }
     }
 
-    pub fn show_pill(&self, theme: ThemeTokens, wave: (f32, f32, f32, f32), bands: [f32; 4]) {
+    pub fn sync_transcript_locked(&self, locked: bool) {
+        if let Some(tr) = &self.transcript_overlay {
+            tr.set_input(if locked {
+                OverlayInput::None
+            } else {
+                OverlayInput::Regions
+            });
+            tr.update(move |s, _| {
+                s.locked = locked;
+                if locked {
+                    s.hovered = false;
+                    s.grip_hovered = false;
+                    s.resize_active = false;
+                    s.resize_origin = None;
+                }
+            });
+        }
+    }
+
+    pub fn sync_transcript_placement(&self, pos: Option<[i32; 2]>, size: [u32; 2]) {
+        if let Some(tr) = &self.transcript_overlay {
+            tr.set_placement(Some(placement_for(pos, size)));
+            tr.resize((size[0] as f32, size[1] as f32));
+            tr.update(move |s, _| {
+                s.size = size;
+                s.last_pos = pos;
+            });
+        }
+    }
+
+    pub fn show_transcript(&mut self, args: ShowTranscriptArgs) {
+        self.transcript_linger_until = None;
+        self.transcript_visible = true;
+        if let Some(tr) = &self.transcript_overlay {
+            tr.set_input(if args.locked {
+                OverlayInput::None
+            } else {
+                OverlayInput::Regions
+            });
+            if args.reset_words {
+                tr.set_placement(Some(placement_for(args.pos, args.size)));
+                tr.resize((args.size[0] as f32, args.size[1] as f32));
+            }
+            tr.update(move |s, _| {
+                s.theme = args.theme;
+                s.locked = args.locked;
+                s.size = args.size;
+                s.last_pos = args.pos;
+                s.is_listening = args.is_listening;
+                s.phase = args.phase;
+                if args.reset_words {
+                    s.reset_words();
+                }
+            });
+            tr.fade_in(Duration::from_millis(140));
+        }
+    }
+
+    pub fn schedule_transcript_linger(&mut self, linger_secs: u32) {
+        if !self.transcript_visible {
+            return;
+        }
+        if let Some(tr) = &self.transcript_overlay {
+            tr.update(|s, _| s.is_listening = false);
+        }
+        if linger_secs == 0 {
+            self.hide_transcript();
+        } else {
+            self.transcript_linger_until =
+                Some(Instant::now() + Duration::from_secs(u64::from(linger_secs)));
+        }
+    }
+
+    pub fn hide_transcript(&mut self) {
+        self.transcript_linger_until = None;
+        self.transcript_visible = false;
+        if let Some(tr) = &self.transcript_overlay {
+            tr.update(|s, _| {
+                s.is_listening = false;
+                s.hovered = false;
+                s.grip_hovered = false;
+                s.resize_active = false;
+                s.resize_origin = None;
+            });
+            tr.fade_out(Duration::from_millis(220));
+        }
+    }
+
+    pub fn sync_transcript_live(
+        &self,
+        committed_text: String,
+        interim_text: String,
+        is_listening: bool,
+        phase: f32,
+    ) {
+        if !self.transcript_visible {
+            return;
+        }
+        if let Some(tr) = &self.transcript_overlay {
+            tr.update_if(move |s, _| {
+                s.is_listening = is_listening;
+                s.sync_text(&committed_text, &interim_text, phase);
+                true
+            });
+        }
+    }
+
+    /// Returns `(committed_text, interim_text)` for the currently displayed session only.
+    pub fn current_transcript_parts(
+        &self,
+        interim: &str,
+        interim_session_id: u64,
+    ) -> (String, String) {
+        let committed_parts: Vec<&str> = if let Some(active) = &self.active {
+            active.chunks.iter().map(String::as_str).collect()
+        } else if let Some(pending) = self
+            .pending
+            .iter()
+            .find(|p| Some(p.session_id) == self.displayed_session_id)
+        {
+            pending.chunks.iter().map(String::as_str).collect()
+        } else {
+            self.last_session_chunks
+                .iter()
+                .map(String::as_str)
+                .collect()
+        };
+        let committed = committed_parts.join(" ");
+        let trimmed = interim.trim();
+        let draft = if !trimmed.is_empty()
+            && self
+                .displayed_session_id
+                .is_some_and(|sid| sid == interim_session_id)
+        {
+            trimmed.to_string()
+        } else {
+            String::new()
+        };
+        (committed, draft)
+    }
+
+    pub fn show_pill(
+        &self,
+        theme: ThemeTokens,
+        auto_paste: bool,
+        wave: (f32, f32, f32, f32),
+        peak: f32,
+    ) {
         if let Some(pill) = &self.pill_overlay {
             let (energy, aggression, centroid, phase) = wave;
             pill.update(move |p, _| {
                 p.theme = theme;
+                p.auto_paste = auto_paste;
                 p.elapsed_secs = 0;
                 p.energy = energy;
                 p.aggression = aggression;
                 p.centroid = centroid;
                 p.phase = phase;
-                p.bands = bands;
+                p.reset_wave(phase);
+                p.push_wave_sample(phase, peak);
                 p.reset_hover();
             });
             pill.fade_in(Duration::from_millis(110));
@@ -94,17 +269,18 @@ impl DictationSession {
         }
     }
 
-    pub fn sync_pill_live(&self, wave: (f32, f32, f32, f32), bands: [f32; 4]) {
+    pub fn sync_pill_live(&self, auto_paste: bool, wave: (f32, f32, f32, f32), peak: f32) {
         if let Some(pill) = &self.pill_overlay {
             let elapsed_secs = self.elapsed_secs();
             let (energy, aggression, centroid, phase) = wave;
             pill.update_if(move |p, _| {
+                p.auto_paste = auto_paste;
                 p.elapsed_secs = elapsed_secs;
                 p.energy = energy;
                 p.aggression = aggression;
                 p.centroid = centroid;
                 p.phase = phase;
-                p.bands = bands;
+                p.push_wave_sample(phase, peak);
                 true
             });
         }
@@ -142,6 +318,8 @@ impl DictationSession {
     pub fn begin(&mut self, session_id: u64, requires_worker_ack: bool, snap: &TranscriptSnapshot) {
         self.observe(snap);
         self.last_status_notice = None;
+        self.displayed_session_id = Some(session_id);
+        self.last_session_chunks.clear();
         self.active = Some(ActiveDictation {
             session_id,
             requires_worker_ack,
@@ -211,6 +389,9 @@ impl DictationSession {
                 .as_secs();
             let text = done.chunks.join(" ");
             if text.is_empty() {
+                if self.displayed_session_id == Some(done.session_id) {
+                    self.last_session_chunks.clear();
+                }
                 if self.pending.is_empty()
                     && self.last_status_notice.as_deref() == Some("Still transcribing speech…")
                 {
@@ -227,6 +408,9 @@ impl DictationSession {
             self.recent_entries.insert(0, entry.clone());
             if self.recent_entries.len() > MAX_HISTORY_ENTRIES {
                 self.recent_entries.truncate(MAX_HISTORY_ENTRIES);
+            }
+            if self.displayed_session_id == Some(done.session_id) {
+                self.last_session_chunks = vec![entry.text.clone()];
             }
             return FinalizeReady::Ready(entry);
         }
@@ -353,5 +537,42 @@ mod tests {
         snap.flush_ack_seq = 1;
         assert_eq!(session.poll_finalize(&snap), FinalizeReady::Empty);
         assert!(session.recent_entries.is_empty());
+    }
+
+    #[test]
+    fn overlapping_sessions_do_not_bleed_interim_or_retained_text() {
+        let mut session = DictationSession::default();
+        let mut snap = TranscriptSnapshot::default();
+
+        // Session 1 has committed + interim speech and stops before worker flushes.
+        session.begin(1, true, &snap);
+        snap.committed.push(make_rec(1, 1, "older speech"));
+        snap.interim_text = "stale draft".into();
+        snap.interim_session_id = 1;
+        assert_eq!(session.request_finalize(&snap), Some(1));
+
+        // Session 2 starts immediately: session 1's draft must not appear in session 2.
+        session.begin(2, true, &snap);
+        assert_eq!(
+            session.current_transcript_parts(&snap.interim_text, snap.interim_session_id),
+            (String::new(), String::new())
+        );
+
+        // Session 1 finalizes while session 2 is active; session 2's cache must stay clean.
+        snap.flush_ack_seq = 1;
+        assert!(matches!(
+            session.poll_finalize(&snap),
+            FinalizeReady::Ready(_)
+        ));
+        assert!(session.last_session_chunks.is_empty());
+
+        // Session 2 finishes silently; linger must remain empty rather than showing session 1.
+        assert_eq!(session.request_finalize(&snap), Some(2));
+        snap.flush_ack_seq = 2;
+        assert_eq!(session.poll_finalize(&snap), FinalizeReady::Empty);
+        assert_eq!(
+            session.current_transcript_parts("", 0),
+            (String::new(), String::new())
+        );
     }
 }
